@@ -193,7 +193,11 @@ func (e *TestEnv) Fork(t *testing.T, opts SetupOpts) *TestEnv {
 	// A copy: the base env's map is shared by every fork.
 	config.Db = maps.Clone(e.config.Db)
 	for typ, n := range opts.DbPoolMaxConns {
-		d := config.Db[typ.ToString()]
+		// Only a database configured here: anything else (the KV shards,
+		// which live in DbKVShards, or a type the env never sets up) would
+		// get an empty config, or no effect.
+		d, ok := config.Db[typ.ToString()]
+		require.True(t, ok, "DbPoolMaxConns: %s isn't in the env's db config", typ.ToString())
 		d.PoolMaxConns = n
 		config.Db[typ.ToString()] = d
 	}
