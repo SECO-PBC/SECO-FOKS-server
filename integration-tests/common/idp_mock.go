@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
@@ -84,7 +86,22 @@ type FakeIdPApp struct {
 	key              *rsa.PrivateKey
 	kid              RSAKid
 	current          *IdPUser
+
+	// tokenMu serializes the token endpoint, which net/http serves
+	// concurrently; refreshTokens is shared state.
+	tokenMu sync.Mutex
+	// refreshRequests counts refresh_token grants received, granted or not.
+	refreshRequests atomic.Int64
+	// refreshDelay, if set, holds each refresh_token request before it is
+	// served, so concurrent requests overlap at the IdP.
+	refreshDelay atomic.Int64 // nanoseconds
 }
+
+// RefreshRequests is how many refresh_token grants the app has received.
+func (p *FakeIdPApp) RefreshRequests() int64 { return p.refreshRequests.Load() }
+
+// SetRefreshDelay holds each refresh_token request for d before serving it.
+func (p *FakeIdPApp) SetRefreshDelay(d time.Duration) { p.refreshDelay.Store(int64(d)) }
 
 type openidConfiguration struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
@@ -246,9 +263,17 @@ func (p *FakeIdPApp) serveToken() http.HandlerFunc {
 		var tok *TokenReply
 		switch grantType {
 		case "authorization_code":
+			p.tokenMu.Lock()
 			tok = p.serveTokenAuthCode(w, r)
+			p.tokenMu.Unlock()
 		case "refresh_token":
+			p.refreshRequests.Add(1)
+			if d := time.Duration(p.refreshDelay.Load()); d > 0 {
+				time.Sleep(d)
+			}
+			p.tokenMu.Lock()
 			tok = p.serveTokenRefresh(w, r)
+			p.tokenMu.Unlock()
 		default:
 			http.Error(w, "unsupported grant type", http.StatusBadRequest)
 			return
