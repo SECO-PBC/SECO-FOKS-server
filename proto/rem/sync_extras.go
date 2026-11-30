@@ -12,21 +12,21 @@ package rem
 const MaxSyncCalls = 128
 
 // MaxSyncReplyBytes bounds the encoded replies in one User.sync answer. The
-// server answers the calls that fit, in order, and refuses the rest as too
-// big, which the client then makes on its own. Well under the transport's
+// server keeps replies as they complete while they fit, stops starting calls
+// once the budget is spent, and refuses the rest as too big; the client then
+// makes those on its own. Well under the transport's
 // frame limit (core.RpcMaxSz; TestSyncReplyBudgetFitsFrame), so a batch's
 // answer always fits in one frame.
 const MaxSyncReplyBytes = 4 << 20
 
 // SyncLoadGenericChainArgFrom is the batched form of a loadGenericChain
-// call. The two structs carry the same fields; this pair of conversions is
-// the one place that copies them (TestSyncLoadGenericChainArgFields keeps
-// them in step).
+// call. The two structs carry the same fields, so these are plain type
+// conversions: a field added to one and not the other stops them compiling.
 func SyncLoadGenericChainArgFrom(a LoadGenericChainArg) SyncLoadGenericChainArg {
-	return SyncLoadGenericChainArg{Eid: a.Eid, Typ: a.Typ, Start: a.Start}
+	return SyncLoadGenericChainArg(a)
 }
 
 // Import is the loadGenericChain call a batched one stands in for.
 func (a SyncLoadGenericChainArg) Import() LoadGenericChainArg {
-	return LoadGenericChainArg{Eid: a.Eid, Typ: a.Typ, Start: a.Start}
+	return LoadGenericChainArg(a)
 }
