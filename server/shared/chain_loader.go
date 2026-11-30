@@ -347,7 +347,23 @@ func LoadGenericChain(
 		return nil, err
 	}
 	defer db.Release()
+	return loadGenericChainWithConn(m, db, typ, authenticatedEntity, start)
+}
 
+// loadGenericChainWithConn loads on a connection the caller already holds. A
+// caller holding a foks_users connection must not take a second one from the
+// same pool: once pool-max-conns such callers run at once, each holds one
+// and waits for another, and the server stops (staging, 2026-11-30).
+func loadGenericChainWithConn(
+	m MetaContext,
+	db *pgxpool.Conn,
+	typ proto.ChainType,
+	authenticatedEntity proto.EntityID,
+	start proto.Seqno,
+) (
+	*rem.GenericChain,
+	error,
+) {
 	u := NewChainLoader(authenticatedEntity, typ, start, db)
 
 	treeLocMap, treeLocList, err := u.LoadTreeLocations(m)

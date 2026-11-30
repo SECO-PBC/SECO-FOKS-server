@@ -716,7 +716,7 @@ func LoadTeamMembershipChain(
 ) {
 	var ret rem.GenericChain
 	err := withTeamAndTok(m, arg.Team, arg.Tok, func(m MetaContext, db *pgxpool.Conn, _ proto.Role) error {
-		tmp, err := LoadGenericChain(m, proto.ChainType_TeamMembership, arg.Team.Team.EntityID(), arg.Start)
+		tmp, err := loadGenericChainWithConn(m, db, proto.ChainType_TeamMembership, arg.Team.Team.EntityID(), arg.Start)
 		if err != nil {
 			return err
 		}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"testing"
@@ -189,7 +190,13 @@ func (e *TestEnv) Fork(t *testing.T, opts SetupOpts) *TestEnv {
 	// base image
 	config := shared.JSonnetTemplate{}
 	config.Listen = make(map[string]shared.ListenConfigJSON)
-	config.Db = e.config.Db
+	// A copy: the base env's map is shared by every fork.
+	config.Db = maps.Clone(e.config.Db)
+	for typ, n := range opts.DbPoolMaxConns {
+		d := config.Db[typ.ToString()]
+		d.PoolMaxConns = n
+		config.Db[typ.ToString()] = d
+	}
 	config.DbKVShards = e.config.DbKVShards
 	opts.ForkFrom = &config
 	opts.ForkFromHostname = e.Hostname()

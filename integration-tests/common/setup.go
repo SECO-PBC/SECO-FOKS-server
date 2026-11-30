@@ -898,6 +898,9 @@ type SetupOpts struct {
 	PrimaryHostname       proto.Hostname
 	ForkFromHostname      proto.Hostname
 	Icr                   proto.InviteCodeRegime
+	// DbPoolMaxConns overrides pool-max-conns per database in a forked env,
+	// so a test can fill a pool without filling the shared Postgres.
+	DbPoolMaxConns map[shared.DbType]int32
 }
 
 func (s *SetupOpts) initHostname() error {
