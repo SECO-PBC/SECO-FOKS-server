@@ -86,7 +86,10 @@ func (a *ActiveUserLoader) probe(m MetaContext) error {
 	if to == 0 {
 		to = m.G().Cfg().ProbeTimeout()
 	}
-	pr, err := m.G().Probe(m.Ctx(), a.uinfo.Fqu.HostID, to)
+	// A start over a host verified before uses that identity at once and
+	// re-verifies it in the background, rather than wait a probe round trip
+	// (and its connection) before connecting to anything.
+	pr, err := m.G().ProbeCachedOK(m.Ctx(), a.uinfo.Fqu.HostID, to)
 	if pr != nil && (err == nil || core.IsTransportError(err)) {
 		a.uc.SetHomeServer(pr)
 	}
@@ -435,6 +438,14 @@ func (u *UserContext) UnlockKeys(m MetaContext, opts LoadActiveUserOpts) error {
 		return nil
 	}
 
+	// Load my own chain while the SSO ping is out. PopulateWithDevkey below
+	// joins this load through the scope instead of starting its own; the
+	// load only reads public chain data, and whether to populate at all is
+	// still decided after the ping. Returning early cancels it.
+	pm, cancelPrefetch := withLoadMeScope(m).WithContextCancel()
+	defer cancelPrefetch()
+	go func() { _, _ = loadMeScoped(pm, u) }()
+
 	err = u.pingForSSO(m)
 	if err != nil {
 		// Offline tolerance: the ping exists to discover an SSO lock, which
@@ -461,7 +472,7 @@ func (u *UserContext) UnlockKeys(m MetaContext, opts LoadActiveUserOpts) error {
 		return nil
 	}
 
-	err = u.PopulateWithDevkey(m)
+	err = u.PopulateWithDevkey(pm)
 	if err != nil {
 		return err
 	}
