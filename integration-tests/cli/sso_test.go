@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +62,64 @@ func rollbackAccessTokenExpirationTime(
 	)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), tag.RowsAffected())
+}
+
+// authSSOConcurrently authenticates fqu's SSO session from n server-side
+// connections at once, as when a client connects to several services in
+// parallel, and returns each connection's result.
+func authSSOConcurrently(t *testing.T, mh *vanityHostTester, fqu proto.FQUser, n int) []error {
+	m := mh.MetaContext()
+	hid, err := m.G().HostIDMap().LookupByHostID(m, fqu.HostID)
+	require.NoError(t, err)
+	uhc := shared.UserHostContext{HostID: hid, Uid: fqu.Uid}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = shared.AuthSSO(m, proto.SSOProtocolType_Oauth2, uhc)
+		}()
+	}
+	wg.Wait()
+	return errs
+}
+
+// checkConcurrentSSORefresh: connections that find the access token expired
+// at the same moment spend the refresh token once. The IdP rotates refresh
+// tokens, so a second exchange with the same one is refused; that used to
+// fail every connection but the first with an IdP "not found" error, which
+// the client does not read as an SSO lock (a cold start dropping the user
+// from the status list). The IdP holds each refresh so the connections
+// overlap there whenever they are not serialized.
+func checkConcurrentSSORefresh(
+	t *testing.T,
+	mh *vanityHostTester,
+	app *common.FakeIdPApp,
+	idpu *common.IdPUser,
+	fqu proto.FQUser,
+) {
+	const n = 6
+	app.SetRefreshDelay(200 * time.Millisecond)
+	defer app.SetRefreshDelay(0)
+
+	// Logged in at the IdP: every connection is let in, one exchange.
+	rollbackAccessTokenExpirationTime(t, mh, fqu)
+	before := app.RefreshRequests()
+	for i, err := range authSSOConcurrently(t, mh, fqu, n) {
+		require.NoError(t, err, "connection %d", i)
+	}
+	require.Equal(t, int64(1), app.RefreshRequests()-before, "one refresh for all connections")
+
+	// Logged out at the IdP: every connection gets the SSO lock, one exchange.
+	rollbackAccessTokenExpirationTime(t, mh, fqu)
+	idpu.LoggedOut = true
+	before = app.RefreshRequests()
+	for i, err := range authSSOConcurrently(t, mh, fqu, n) {
+		require.True(t, core.IsSSOAuthError(err), "connection %d: %v", i, err)
+	}
+	require.Equal(t, int64(1), app.RefreshRequests()-before, "one refresh for all connections")
+	idpu.LoggedOut = false
 }
 
 type mockSSOLoginUI struct {
@@ -212,6 +271,9 @@ func TestSSOHappyPath(t *testing.T) {
 		ping()
 	}
 
+	doSSoLoginViaCLI()
+
+	checkConcurrentSSORefresh(t, mh, app, idpu, zed.Info.Fqu)
 	doSSoLoginViaCLI()
 
 	// now simulate what happens when the agent is restarted, the server-side access token
