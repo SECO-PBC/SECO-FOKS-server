@@ -1100,29 +1100,6 @@ func (s *oauth2Session) checkFresh(m MetaContext) error {
 	return nil
 }
 
-func (s *oauth2Session) writeRefreshToDB(m MetaContext) error {
-	return RetryTxUserDB(m, "oauth2_access ", func(m MetaContext, tx pgx.Tx) error {
-		tag, err := tx.Exec(
-			m.Ctx(),
-			`UPDATE oauth2_access
-			 SET access_token=$1, refresh_token=$2, etime=$3, valid=true
-			 WHERE short_host_id=$4 AND uid=$5`,
-			s.accessToken.String(),
-			s.refreshToken.String(),
-			s.etime.UTC(),
-			m.ShortHostID().ExportToDB(),
-			s.uid.ExportToDB(),
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return core.UpdateError("failed to update oauth2 access")
-		}
-		return nil
-	})
-}
-
 func (s *oauth2Session) checkAccessToken(m MetaContext) error {
 	// Not all IdPs issue JWTs for access tokens (e.g., Google uses opaque tokens).
 	// Only validate if the token looks like a JWT.
@@ -1141,26 +1118,6 @@ func (s *oauth2Session) checkAccessToken(m MetaContext) error {
 		return core.WrongUserError{}
 	}
 	return nil
-}
-
-func (s *oauth2Session) writeInvalidToDB(m MetaContext) error {
-	return RetryTxUserDB(m, "oauth2_access", func(m MetaContext, tx pgx.Tx) error {
-		tag, err := tx.Exec(
-			m.Ctx(),
-			`UPDATE oauth2_access
-			 SET valid=false
-			 WHERE short_host_id=$1 AND uid=$2`,
-			m.ShortHostID().ExportToDB(),
-			s.uid.ExportToDB(),
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return core.UpdateError("failed to update oauth2 access")
-		}
-		return nil
-	})
 }
 
 func (s *oauth2Session) doAuth(m MetaContext) error {
@@ -1190,27 +1147,131 @@ func (s *oauth2Session) doAuth(m MetaContext) error {
 	if err != nil {
 		return err
 	}
-	err = s.postExchange(m, nil)
+	return s.refreshUnderRowLock(m)
+}
 
-	if err != nil && errors.Is(err, core.AuthError{}) {
-		err := s.writeInvalidToDB(m)
+// refreshUnderRowLock exchanges the refresh token for a new access token
+// while holding the user's oauth2_access row (SELECT ... FOR UPDATE), and
+// writes the outcome before letting go.
+//
+// Every connection a client opens authenticates on its own (authConnection),
+// so a client connecting to several services at once (the user, KV and
+// realtime servers, which may run as separate processes) has as many
+// connections find the access token expired at the same moment. Without the
+// row lock each would post the same refresh token; IdPs rotate refresh
+// tokens, so all but the first are refused (and an IdP with reuse detection
+// may revoke the whole grant), and the refused connections fail with an
+// error that is not the IdP's verdict. Under the lock, the first refreshes
+// and the rest re-read the row: fresh means someone else refreshed, invalid
+// means the IdP logged the user out, and both are answered without the IdP.
+func (s *oauth2Session) refreshUnderRowLock(m MetaContext) error {
+	db, err := m.Db(DbTypeUsers)
+	if err != nil {
+		return err
+	}
+	defer db.Release()
+
+	// Not RetryTx: the exchange spends the refresh token at the IdP, so the
+	// transaction must not be replayed.
+	tx, err := db.Begin(m.Ctx())
+	if err != nil {
+		return err
+	}
+	// A no-op once committed; otherwise releases the row lock.
+	defer func() { _ = tx.Rollback(m.Ctx()) }()
+
+	var at, rt string
+	var etime time.Time
+	var valid bool
+	err = tx.QueryRow(
+		m.Ctx(),
+		`SELECT access_token, refresh_token, etime, valid
+		 FROM oauth2_access
+		 WHERE short_host_id=$1 AND uid=$2
+		 FOR UPDATE`,
+		m.ShortHostID().ExportToDB(),
+		s.uid.ExportToDB(),
+	).Scan(&at, &rt, &etime, &valid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.UserNotFoundError{}
+	}
+	if err != nil {
+		return err
+	}
+	s.accessToken = proto.OAuth2AccessToken(at)
+	s.refreshToken = proto.OAuth2RefreshToken(rt)
+	s.etime = etime
+	s.accessValid = valid
+
+	// Settled by another connection while this one waited for the lock.
+	if !s.accessValid {
+		return core.AuthError{}
+	}
+	if s.checkFresh(m) == nil {
+		return nil
+	}
+
+	exchErr := s.postExchange(m, nil)
+	if exchErr != nil && errors.Is(exchErr, core.AuthError{}) {
+		err = s.writeInvalidTx(m, tx)
+		if err != nil {
+			return err
+		}
+		err = tx.Commit(m.Ctx())
 		if err != nil {
 			return err
 		}
 		return core.AuthError{}
 	}
-
-	if err != nil {
-		return err
+	if exchErr != nil {
+		return exchErr
 	}
-
 	err = s.checkAccessToken(m)
 	if err != nil {
 		return err
 	}
-	err = s.writeRefreshToDB(m)
+	err = s.writeRefreshTx(m, tx)
 	if err != nil {
 		return err
+	}
+	return tx.Commit(m.Ctx())
+}
+
+func (s *oauth2Session) writeRefreshTx(m MetaContext, tx pgx.Tx) error {
+	tag, err := tx.Exec(
+		m.Ctx(),
+		`UPDATE oauth2_access
+		 SET access_token=$1, refresh_token=$2, etime=$3, valid=true
+		 WHERE short_host_id=$4 AND uid=$5`,
+		s.accessToken.String(),
+		s.refreshToken.String(),
+		s.etime.UTC(),
+		m.ShortHostID().ExportToDB(),
+		s.uid.ExportToDB(),
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return core.UpdateError("failed to update oauth2 access")
+	}
+	return nil
+}
+
+func (s *oauth2Session) writeInvalidTx(m MetaContext, tx pgx.Tx) error {
+	tag, err := tx.Exec(
+		m.Ctx(),
+		`UPDATE oauth2_access
+		 SET valid=false
+		 WHERE short_host_id=$1 AND uid=$2`,
+		m.ShortHostID().ExportToDB(),
+		s.uid.ExportToDB(),
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return core.UpdateError("failed to update oauth2 access")
 	}
 	return nil
 }
