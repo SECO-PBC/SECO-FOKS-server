@@ -451,9 +451,20 @@ func TestOfflineListMembershipsDialsOnce(t *testing.T) {
 	tmm, err := m.G().TeamMinder()
 	require.NoError(t, err)
 	// The client certificate first, while online, so the dials counted are
-	// the listing's own.
-	_, err = m.G().ActiveUser().UserGCli(m)
+	// the listing's own. Memoizing it starts background work that dials:
+	// the prewarmed service clients connect, and a certificate built from
+	// the saved chain is confirmed with the reg server. Let both finish
+	// online, then drop the user connection so the listing must dial.
+	au := m.G().ActiveUser()
+	ugcli, err := au.UserGCli(m)
 	require.NoError(t, err)
+	ucli, err := au.UserClient(m)
+	require.NoError(t, err)
+	_, err = ucli.Ping(m.Ctx())
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return !au.SavedCertUnconfirmedForTest() },
+		10*time.Second, 10*time.Millisecond)
+	ugcli.Reset()
 	off := &countingOffline{dials: make(map[proto.TCPAddr]int)}
 	m.G().SetNetworkConditioner(off)
 	defer m.G().SetNetworkConditioner(nil)
