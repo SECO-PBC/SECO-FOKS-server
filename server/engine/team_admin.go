@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	"github.com/foks-proj/go-foks/lib/team"
@@ -962,17 +963,32 @@ func inTeamRoleContext(
 	f func(m shared.MetaContext, tid proto.TeamID, r proto.Role) error,
 ) error {
 	m := shared.NewMetaContextConn(ctx, u)
-	db, err := m.Db(shared.DbTypeUsers)
-	if err != nil {
-		return err
-	}
-	defer db.Release()
-	tt := u.srv.TestTimeTravel()
-	tid, role, err := shared.LoadBearerToken(m, db, tok, tt)
+	tid, role, err := loadTeamBearerToken(m, tok, u.srv.TestTimeTravel())
 	if err != nil {
 		return err
 	}
 	return f(m, *tid, *role)
+}
+
+// loadTeamBearerToken checks the token on a connection it releases before
+// returning, so f runs holding none: most callbacks take their own
+// foks_users connection, and holding one while taking another deadlocks the
+// pool once pool-max-conns of them run at once (staging, 2026-11-30).
+func loadTeamBearerToken(
+	m shared.MetaContext,
+	tok rem.TeamBearerToken,
+	tt time.Duration,
+) (
+	*proto.TeamID,
+	*proto.Role,
+	error,
+) {
+	db, err := m.Db(shared.DbTypeUsers)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer db.Release()
+	return shared.LoadBearerToken(m, db, tok, tt)
 }
 
 func (u *UserClientConn) CheckTeamBearerToken(
