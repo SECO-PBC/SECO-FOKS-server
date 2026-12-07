@@ -47,6 +47,12 @@ var allowedTelemetryKeys = map[attribute.Key]bool{
 	"status":                  true,
 	"result":                  true,
 	"rt.fanout.members":       true,
+	// Counts, sizes and waits on the User.sync and merkle paths.
+	"merkle.keys":      true, // keys in one merkle lookup
+	"sync.calls":       true, // calls in one User.sync batch
+	"sync.reply_bytes": true, // encoded size of a batch's answers
+	"sync.too_big":     true, // batched calls answered TooBigError
+	"sync.queued_ms":   true, // a batched call's wait for a slot
 	// seco.client.* (telemetry_client.go): fixed strings from its switches.
 	"client.metric":      true,
 	"client.platform":    true,
@@ -373,7 +379,7 @@ func TestPgTracer(t *testing.T) {
 			require.NotContains(t, kv.Value.String(), "FROM users")
 		}
 	}
-	require.ElementsMatch(t, []string{"pg.SELECT", "pg.INSERT", "parent"}, names)
+	require.ElementsMatch(t, []string{"pg.SELECT", "pg.INSERT", "pg.acquire", "parent"}, names)
 
 	h.assertPrivate(t)
 }
@@ -710,4 +716,68 @@ func TestOtelErrorHandlerRateLimits(t *testing.T) {
 		{"warn", 3},
 		{"debug", 0},
 	}, log)
+}
+
+func TestPgAcquireSpan(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+	cfg := &pgxpool.Config{ConnConfig: &pgx.ConnConfig{}}
+	h.t.InstallPgTracer(cfg, DbTypeUsers.ToString())
+	tr := cfg.ConnConfig.Tracer.(*pgTracer)
+
+	// No parent: the wait is a metric only.
+	a := tr.TraceAcquireStart(context.Background(), nil, pgxpool.TraceAcquireStartData{})
+	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{})
+	require.Empty(t, h.spans.Ended())
+
+	ctx, parent := h.t.tracer.Start(context.Background(), "parent")
+	a = tr.TraceAcquireStart(ctx, nil, pgxpool.TraceAcquireStartData{})
+	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{Err: context.DeadlineExceeded})
+	parent.End()
+
+	s := spanByName(t, h.spans.Ended(), "pg.acquire")
+	require.Equal(t, parent.SpanContext().SpanID(), s.Parent().SpanID())
+	require.Equal(t, DbTypeUsers.ToString(), spanAttr(s, "db.type").AsString())
+	require.Equal(t, codes.Error, s.Status().Code)
+	require.Equal(t, "deadline", s.Status().Description)
+	h.assertPrivate(t)
+}
+
+func TestStep(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+
+	// No parent: f runs, no span.
+	m := NewMetaContext(context.Background(), h.g)
+	ran := false
+	require.NoError(t, m.Step("team_loader.init", func(MetaContext) error { ran = true; return nil }))
+	require.True(t, ran)
+	require.Empty(t, h.spans.Ended())
+
+	ctx, parent := h.t.tracer.Start(context.Background(), "parent")
+	m = NewMetaContext(ctx, h.g)
+	err := m.Step("team_loader.load_merkle", func(m MetaContext) error {
+		// Work inside the step nests under it.
+		return m.Step("merkle.mlookup", func(MetaContext) error {
+			return core.PermissionError("uid=" + secretMarker)
+		})
+	})
+	require.Error(t, err)
+	parent.End()
+
+	outer := spanByName(t, h.spans.Ended(), "team_loader.load_merkle")
+	inner := spanByName(t, h.spans.Ended(), "merkle.mlookup")
+	require.Equal(t, parent.SpanContext().SpanID(), outer.Parent().SpanID())
+	require.Equal(t, outer.SpanContext().SpanID(), inner.Parent().SpanID())
+	require.Equal(t, "merkle.mlookup", spanAttr(inner, "resource.name").AsString())
+	require.Equal(t, codes.Error, inner.Status().Code)
+	require.Equal(t, "PERMISSION_ERROR", spanAttr(inner, "error.code").AsString())
+	h.assertPrivate(t)
+}
+
+func TestStepDisabledRuns(t *testing.T) {
+	g := NewGlobalContext(&GlobalContextOpts{Testing: true})
+	g.telemetry.p.Store(newNoopTelemetry())
+	m := NewMetaContext(context.Background(), g)
+	ran := false
+	require.NoError(t, m.Step("x", func(MetaContext) error { ran = true; return nil }))
+	require.True(t, ran)
 }

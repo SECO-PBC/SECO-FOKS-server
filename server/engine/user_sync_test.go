@@ -12,6 +12,10 @@ import (
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/foks-proj/go-foks/proto/rem"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func syncListReply(n int) rem.SyncReply {
@@ -108,4 +112,54 @@ func TestSyncBatchCancelled(t *testing.T) {
 		}
 	}
 	require.Positive(t, notOK)
+}
+
+// TestSyncBatchTelemetry: the batch span gets its call count, answer size
+// and too-big count, and each call's span its wait for a slot.
+func TestSyncBatchTelemetry(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tr := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)).Tracer("test")
+	small, big := syncListReply(1), syncListReply(50)
+	smallSz := syncResultSize(t, rem.NewSyncResultWithTrue(small))
+	bigSz := syncResultSize(t, rem.NewSyncResultWithTrue(big))
+
+	ctx, batch := tr.Start(context.Background(), "User.sync")
+	runSyncBatch(ctx, 2, smallSz+bigSz-1, func(ctx context.Context, i int) (rem.SyncReply, error) {
+		ctx, call := tr.Start(ctx, "call")
+		defer call.End()
+		markSyncCall(ctx)
+		return []rem.SyncReply{small, big}[i], nil
+	})
+	batch.End()
+
+	attrs := func(name string) []map[attribute.Key]attribute.Value {
+		var ret []map[attribute.Key]attribute.Value
+		for _, s := range rec.Ended() {
+			if s.Name() == name {
+				m := map[attribute.Key]attribute.Value{}
+				for _, kv := range s.Attributes() {
+					m[kv.Key] = kv.Value
+				}
+				ret = append(ret, m)
+			}
+		}
+		return ret
+	}
+	b := attrs("User.sync")
+	require.Len(t, b, 1)
+	require.Equal(t, int64(2), b[0]["sync.calls"].AsInt64())
+	require.Equal(t, int64(1), b[0]["sync.too_big"].AsInt64())
+	// Whichever of the two finished first was kept.
+	kept := b[0]["sync.reply_bytes"].AsInt64()
+	require.Contains(t, []int64{int64(smallSz), int64(bigSz)}, kept)
+	calls := attrs("call")
+	require.Len(t, calls, 2)
+	for _, c := range calls {
+		require.GreaterOrEqual(t, c["sync.queued_ms"].AsFloat64(), 0.0)
+		require.Equal(t, attribute.FLOAT64, c["sync.queued_ms"].Type())
+	}
+
+	// Without a recording span nothing is set and nothing breaks.
+	markSyncCall(context.Background())
+	require.False(t, trace.SpanFromContext(context.Background()).IsRecording())
 }

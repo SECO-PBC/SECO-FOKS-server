@@ -6,10 +6,14 @@ package engine
 import (
 	"context"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	"github.com/foks-proj/go-foks/proto/rem"
 	"github.com/foks-proj/go-foks/server/shared"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -54,7 +58,9 @@ func runSyncBatch(
 	run func(ctx context.Context, i int) (rem.SyncReply, error),
 ) []rem.SyncResult {
 	ret := make([]rem.SyncResult, n)
+	var tooBigs atomic.Int32
 	tooBig := func(actual int) rem.SyncResult {
+		tooBigs.Add(1)
 		return rem.NewSyncResultWithFalse(core.ErrorToStatus(
 			core.TooBigError{Limit: budget, Actual: actual, Desc: "sync reply budget"}))
 	}
@@ -67,6 +73,7 @@ func runSyncBatch(
 		return spent
 	}
 
+	start := time.Now()
 	sem := make(chan struct{}, syncParallelism)
 	var wg sync.WaitGroup
 	for i := range n {
@@ -85,7 +92,7 @@ func runSyncBatch(
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			reply, err := run(ctx, i)
+			reply, err := run(withSyncQueued(ctx, time.Since(start)), i)
 			if err != nil {
 				ret[i] = rem.NewSyncResultWithFalse(core.ErrorToStatus(err))
 				return
@@ -111,7 +118,35 @@ func runSyncBatch(
 		}()
 	}
 	wg.Wait()
+
+	// On the User.sync span: how much of the batch was answered, and in how
+	// many bytes. Counts and sizes only.
+	trace.SpanFromContext(ctx).SetAttributes(
+		attribute.Int("sync.calls", n),
+		attribute.Int("sync.reply_bytes", used),
+		attribute.Int("sync.too_big", int(tooBigs.Load())),
+	)
 	return ret
+}
+
+type syncQueuedKey struct{}
+
+// withSyncQueued records on ctx how long a batched call waited for one of
+// the batch's syncParallelism slots before it started.
+func withSyncQueued(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, syncQueuedKey{}, d)
+}
+
+// markSyncCall puts the call's queue wait on its span (the span of the
+// method it stands in for), so a trace tells a slow call from one that
+// started late.
+func markSyncCall(ctx context.Context) {
+	d, ok := ctx.Value(syncQueuedKey{}).(time.Duration)
+	if !ok {
+		return
+	}
+	trace.SpanFromContext(ctx).SetAttributes(
+		attribute.Float64("sync.queued_ms", float64(d)/float64(time.Millisecond)))
 }
 
 func (c *UserClientConn) syncOne(ctx context.Context, call rem.SyncCall) (rem.SyncReply, error) {
@@ -123,7 +158,11 @@ func (c *UserClientConn) syncOne(ctx context.Context, call rem.SyncCall) (rem.Sy
 	// Each load is observed under the method it stands in for, as if it had
 	// come on its own (Telemetry.ObserveCall).
 	observe := func(method string, f func(ctx context.Context) error) error {
-		return shared.NewMetaContextConn(ctx, c).G().Telemetry().ObserveCall(ctx, method, f)
+		return shared.NewMetaContextConn(ctx, c).G().Telemetry().ObserveCall(ctx, method,
+			func(ctx context.Context) error {
+				markSyncCall(ctx)
+				return f(ctx)
+			})
 	}
 	switch typ {
 	case rem.SyncCallType_LoadUserChain:

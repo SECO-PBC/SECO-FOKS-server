@@ -121,6 +121,23 @@ Override names are checked only for shape (`Protocol.method`) and range. A missp
   `TxName` values become the `db.tx.name` label, so they must be fixed strings.
 - **Expected answers are not span errors.** `KV_NOENT_ERROR` (kvGet: no such key) and `KV_STALE_CACHE_ERROR` (kvCacheCheck: cache is stale) answer the request rather than report a failure. Their spans carry `error.code` but no error status (`expectedRPCErrors` in `server/shared/rpc_instrument.go`). Before this they were ~50k error spans an hour, which Datadog's default `status:error` retention filter indexed in full. The `foks.rpc.server.*` metrics still count them as `outcome:error`, so filter by `error.code` when you want real failures.
 - **Query spans only exist under a sampled parent.** Background loops record query metrics but produce no orphan spans.
+- **`pg.acquire`** is a wait for a pooled connection (`db.type`), under a sampled parent. A handler stalled on a full pool shows as this span, not as a gap between queries. `foks.db.pool.acquire.duration` records every acquire either way.
+- **Step spans** (`Telemetry.Step`, `MetaContext.Step`) time the stages of a handler between its queries. Their names are fixed strings, and a failed step carries `error.code`:
+  ```
+  TeamLoader.loadTeamChain                  (also inside User.sync, with sync.queued_ms)
+    team_loader.init                        pg.acquire for the users DB
+    team_loader.check_perms … load_key_boxes  one span per step, each with its queries
+    team_loader.load_merkle
+      merkle.mlookup  merkle.keys=N         the round trip to merkle_query
+    team_loader.load_removal_key … load_hepks
+  TeamLoader.loadTeamMembershipChain
+    pg.acquire
+    team.check_token
+    merkle.mlookup                          (user and generic chains too)
+  ```
+  On `merkle_query`, `MerkleQuery.mLookup` (with `merkle.keys`) contains `merkle.lookup_paths` (`merkle.rlock`, the wait for the engine's read lock, which the batcher holds as a write lock for each insert transaction; then `pg.acquire` and one `pg.SELECT` per tree node) and `merkle.compress`.
+  The two services' traces are not linked, so compare them in aggregate: `merkle.mlookup` on `foks-user` minus `MerkleQuery.mLookup` on `foks-merkle_query` is the time spent queued on the user server's single shared backend connection and in transit.
+- **`User.sync`** carries `sync.calls`, `sync.reply_bytes` (encoded answers kept) and `sync.too_big` (calls answered `TooBigError`). Each batched call's span carries `sync.queued_ms`, its wait for one of the batch's 8 slots, so a call that started late can be told from one that ran slowly.
 
 ## Diagnosing the realtime send path
 

@@ -825,7 +825,7 @@ func (e *Engine) LookupPath(
 	m MetaContext,
 	arg rem.MerkleLookupArg,
 ) (*LookupPathRes, error) {
-	e.RLock()
+	e.rlockTraced(m)
 	defer e.RUnlock()
 	var ret *LookupPathRes
 	err := e.s.RunRead(m, "merkle.LookupPath",
@@ -845,7 +845,7 @@ func (e *Engine) LookupPaths(
 	m MetaContext,
 	arg rem.MerkleMLookupArg,
 ) (*LookupPathsRes, error) {
-	e.RLock()
+	e.rlockTraced(m)
 	defer e.RUnlock()
 	var ret *LookupPathsRes
 	err := e.s.RunRead(m, "merkle.LookupPath",

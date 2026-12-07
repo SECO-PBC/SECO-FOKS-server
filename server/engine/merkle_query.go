@@ -12,6 +12,8 @@ import (
 	"github.com/foks-proj/go-foks/proto/rem"
 	"github.com/foks-proj/go-foks/server/shared"
 	"github.com/foks-proj/go-snowpack-rpc/rpc"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type MerkleQueryServer struct {
@@ -86,11 +88,21 @@ func (c *MerkleQueryClientConn) MLookup(ctx context.Context, arg rem.MerkleMLook
 	if err != nil {
 		return ret, err
 	}
-	path, err := c.srv.eng.LookupPaths(m, arg)
+	// One span per phase, so a slow lookup shows whether it waited on the
+	// engine lock (merkle.rlock) or a DB connection (pg.acquire), walked the
+	// tree (one pg.SELECT per node), or compressed the paths.
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("merkle.keys", len(arg.Keys)))
+	var path *merkle.LookupPathsRes
+	err = m.Step("merkle.lookup_paths", func(m shared.MetaContext) (err error) {
+		path, err = c.srv.eng.LookupPaths(m, arg)
+		return err
+	})
 	if err != nil {
 		return ret, err
 	}
-	err = path.Compress(&ret)
+	err = m.Step("merkle.compress", func(shared.MetaContext) error {
+		return path.Compress(&ret)
+	})
 	if err != nil {
 		return ret, err
 	}

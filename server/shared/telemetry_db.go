@@ -153,19 +153,41 @@ func pgErrClass(err error) string {
 	}
 }
 
+type pgAcquireState struct {
+	start time.Time
+	span  trace.Span
+}
+
+// TraceAcquireStart times a wait for a pooled connection. Under a sampled
+// parent it also opens a pg.acquire span, so a trace shows a handler stalled
+// on a full pool as a span rather than as an unexplained gap between queries.
 func (p *pgTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	if pgTelemetryOff(ctx) {
 		return ctx
 	}
-	return context.WithValue(ctx, pgAcquireKey{}, time.Now())
+	st := &pgAcquireState{start: time.Now()}
+	if trace.SpanFromContext(ctx).IsRecording() {
+		_, st.span = p.t.tracer.Start(ctx, "pg.acquire",
+			trace.WithAttributes(p.dbType,
+				attribute.String("resource.name", "pg.acquire "+p.dbType.Value.AsString())),
+		)
+	}
+	return context.WithValue(ctx, pgAcquireKey{}, st)
 }
 
-func (p *pgTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
-	start, ok := ctx.Value(pgAcquireKey{}).(time.Time)
+func (p *pgTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	st, ok := ctx.Value(pgAcquireKey{}).(*pgAcquireState)
 	if !ok {
 		return
 	}
-	p.t.inst.dbAcquireDuration.Record(ctx, ms(time.Since(start)), p.accOpt)
+	p.t.inst.dbAcquireDuration.Record(ctx, ms(time.Since(st.start)), p.accOpt)
+	if st.span == nil {
+		return
+	}
+	if data.Err != nil {
+		st.span.SetStatus(codes.Error, pgErrClass(data.Err))
+	}
+	st.span.End()
 }
 
 // childSpan starts a span only under a recording parent (an RPC span or one

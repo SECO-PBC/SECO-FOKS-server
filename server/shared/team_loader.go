@@ -439,66 +439,38 @@ func (l *TeamLoader) Run(m MetaContext) error {
 		return err
 	}
 
-	err = l.init(m)
-	if err != nil {
-		return err
+	// Each step is its own span (team_loader.<step>), so a trace shows which
+	// one a slow load spent its time in, including the merkle RPC and any
+	// wait for the DB connection (init), which have no query spans of their
+	// own to show them.
+	steps := []struct {
+		name string
+		f    func(m MetaContext) error
+	}{
+		{"team_loader.init", l.init},
+		{"team_loader.check_args", l.checkArgs},
+		{"team_loader.check_perms", l.checkPerms},
+		{"team_loader.load_name", l.loadName},
+		{"team_loader.load_tree_locations", func(m MetaContext) (err error) {
+			l.Locs, l.Res.Locations, err = l.cl.LoadTreeLocations(m)
+			return err
+		}},
+		{"team_loader.load_chain", func(m MetaContext) (err error) {
+			l.Res.Links, err = l.cl.LoadChain(m)
+			return err
+		}},
+		{"team_loader.load_committed_data", l.loadCommittedData},
+		{"team_loader.load_key_boxes", l.loadKeyBoxes},
+		{"team_loader.load_merkle", l.loadMerkle},
+		{"team_loader.load_removal_key", l.loadRemovalKey},
+		{"team_loader.load_remote_view_tokens", l.loadRemoteViewTokens},
+		{"team_loader.load_hepks", l.loadHEPKs},
 	}
-
-	err = l.checkArgs(m)
-	if err != nil {
-		return err
+	for _, s := range steps {
+		if err := m.Step(s.name, s.f); err != nil {
+			return err
+		}
 	}
-
-	err = l.checkPerms(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadName(m)
-	if err != nil {
-		return err
-	}
-
-	l.Locs, l.Res.Locations, err = l.cl.LoadTreeLocations(m)
-	if err != nil {
-		return err
-	}
-
-	l.Res.Links, err = l.cl.LoadChain(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadCommittedData(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadKeyBoxes(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadMerkle(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadRemovalKey(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadRemoteViewTokens(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadHEPKs(m)
-	if err != nil {
-		return err
-	}
-
 	return nil
 }
 
@@ -696,7 +668,11 @@ func withTeamAndTok(
 	}
 	defer db.Release()
 
-	perms, err := checkTeamVOBearerTokenForTeam(m, db, tok, t)
+	var perms *rem.TeamVOBearerTokenReqAndRole
+	err = m.Step("team.check_token", func(m MetaContext) (err error) {
+		perms, err = checkTeamVOBearerTokenForTeam(m, db, tok, t)
+		return err
+	})
 	if err != nil {
 		return err
 	}
