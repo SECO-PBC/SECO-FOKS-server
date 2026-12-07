@@ -167,7 +167,9 @@ func (p *pgTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgx
 	}
 	st := &pgAcquireState{start: time.Now()}
 	if trace.SpanFromContext(ctx).IsRecording() {
-		_, st.span = p.t.tracer.Start(ctx, "pg.acquire",
+		// pgx runs the acquire (and any dial it needs) under the returned
+		// context, so that work nests under pg.acquire.
+		ctx, st.span = p.t.tracer.Start(ctx, "pg.acquire",
 			trace.WithAttributes(p.dbType,
 				attribute.String("resource.name", "pg.acquire "+p.dbType.Value.AsString())),
 		)

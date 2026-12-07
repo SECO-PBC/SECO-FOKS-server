@@ -131,13 +131,15 @@ func runSyncBatch(
 
 type syncQueuedKey struct{}
 
-// withSyncQueued records on ctx how long a batched call waited for one of
-// the batch's syncParallelism slots before it started.
+// withSyncQueued records on ctx how long after the batch began a call
+// started: zero for the first syncParallelism calls, and for later ones the
+// wait for slots to free up, including the waits of the calls before it in
+// line (calls start in order).
 func withSyncQueued(ctx context.Context, d time.Duration) context.Context {
 	return context.WithValue(ctx, syncQueuedKey{}, d)
 }
 
-// markSyncCall puts the call's queue wait on its span (the span of the
+// markSyncCall puts the call's start delay on its span (the span of the
 // method it stands in for), so a trace tells a slow call from one that
 // started late.
 func markSyncCall(ctx context.Context) {

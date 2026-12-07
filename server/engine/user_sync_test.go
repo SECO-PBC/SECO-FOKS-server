@@ -7,6 +7,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	proto "github.com/foks-proj/go-foks/proto/lib"
@@ -115,7 +116,7 @@ func TestSyncBatchCancelled(t *testing.T) {
 }
 
 // TestSyncBatchTelemetry: the batch span gets its call count, answer size
-// and too-big count, and each call's span its wait for a slot.
+// and too-big count, and each call's span its start delay.
 func TestSyncBatchTelemetry(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tr := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)).Tracer("test")
@@ -158,6 +159,45 @@ func TestSyncBatchTelemetry(t *testing.T) {
 		require.GreaterOrEqual(t, c["sync.queued_ms"].AsFloat64(), 0.0)
 		require.Equal(t, attribute.FLOAT64, c["sync.queued_ms"].Type())
 	}
+
+	// A call past the first syncParallelism waits for a slot, and says so.
+	rec2 := tracetest.NewSpanRecorder()
+	tr2 := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec2)).Tracer("test")
+	const hold = 30 * time.Millisecond
+	n := syncParallelism + 1
+	release := make(chan struct{})
+	time.AfterFunc(hold, func() { close(release) })
+	runSyncBatch(context.Background(), n, rem.MaxSyncReplyBytes, func(ctx context.Context, i int) (rem.SyncReply, error) {
+		ctx, call := tr2.Start(ctx, "call", trace.WithAttributes(attribute.Int("i", i)))
+		defer call.End()
+		markSyncCall(ctx)
+		if i < syncParallelism {
+			<-release
+		}
+		return small, nil
+	})
+	var late, early int
+	for _, s := range rec2.Ended() {
+		var i int64
+		var q float64
+		for _, kv := range s.Attributes() {
+			switch kv.Key {
+			case "i":
+				i = kv.Value.AsInt64()
+			case "sync.queued_ms":
+				q = kv.Value.AsFloat64()
+			}
+		}
+		if i == int64(syncParallelism) {
+			require.GreaterOrEqual(t, q, float64(hold/time.Millisecond))
+			late++
+		} else {
+			require.Less(t, q, float64(hold/time.Millisecond))
+			early++
+		}
+	}
+	require.Equal(t, 1, late)
+	require.Equal(t, syncParallelism, early)
 
 	// Without a recording span nothing is set and nothing breaks.
 	markSyncCall(context.Background())

@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // allowedTelemetryKeys is the complete set of attribute keys server telemetry
@@ -731,6 +732,9 @@ func TestPgAcquireSpan(t *testing.T) {
 
 	ctx, parent := h.t.tracer.Start(context.Background(), "parent")
 	a = tr.TraceAcquireStart(ctx, nil, pgxpool.TraceAcquireStartData{})
+	// Work pgx does during the acquire (a dial) nests under pg.acquire.
+	acqID := trace.SpanFromContext(a).SpanContext().SpanID()
+	require.NotEqual(t, parent.SpanContext().SpanID(), acqID)
 	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{Err: context.DeadlineExceeded})
 	parent.End()
 
@@ -739,6 +743,7 @@ func TestPgAcquireSpan(t *testing.T) {
 	require.Equal(t, DbTypeUsers.ToString(), spanAttr(s, "db.type").AsString())
 	require.Equal(t, codes.Error, s.Status().Code)
 	require.Equal(t, "deadline", s.Status().Description)
+	require.Equal(t, acqID, s.SpanContext().SpanID())
 	h.assertPrivate(t)
 }
 

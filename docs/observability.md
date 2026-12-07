@@ -137,7 +137,7 @@ Override names are checked only for shape (`Protocol.method`) and range. A missp
   ```
   On `merkle_query`, `MerkleQuery.mLookup` (with `merkle.keys`) contains `merkle.lookup_paths` (`merkle.rlock`, the wait for the engine's read lock, which the batcher holds as a write lock for each insert transaction; then `pg.acquire` and one `pg.SELECT` per tree node) and `merkle.compress`.
   The two services' traces are not linked, so compare them in aggregate: `merkle.mlookup` on `foks-user` minus `MerkleQuery.mLookup` on `foks-merkle_query` is the time spent queued on the user server's single shared backend connection and in transit.
-- **`User.sync`** carries `sync.calls`, `sync.reply_bytes` (encoded answers kept) and `sync.too_big` (calls answered `TooBigError`). Each batched call's span carries `sync.queued_ms`, its wait for one of the batch's 8 slots, so a call that started late can be told from one that ran slowly.
+- **`User.sync`** carries `sync.calls`, `sync.reply_bytes` (encoded answers kept) and `sync.too_big` (calls answered `TooBigError`). Each batched call that starts carries `sync.queued_ms`: how long after the batch began it started. It is zero for the first 8 calls; later calls wait for a slot to free up, in order. A call that started late can then be told from one that ran slowly. Entries that never start (the batch was cancelled, its reply budget was spent, or the call type is unknown) get no call span, and so no `sync.queued_ms`.
 
 ## Diagnosing the realtime send path
 
