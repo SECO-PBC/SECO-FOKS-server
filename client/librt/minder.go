@@ -62,6 +62,7 @@ type Minder struct {
 	sync.Mutex
 	base *libclient.BaseMinder[RTParty, *RTParty]
 	au   *libclient.UserContext
+	app  *App // au's realtime App; never nil
 
 	localCliMu sync.Mutex
 	localCli   *localClient // nil until first use
@@ -155,9 +156,10 @@ func (d *Minder) Metrics() MinderMetrics {
 	}
 }
 
+var defaultCacheSettings = libclient.CacheSettings{UseMem: true, UseDisk: true}
+
 func NewMinder(au *libclient.UserContext) *Minder {
-	cs := libclient.CacheSettings{UseMem: true, UseDisk: true}
-	return NewMinderWithCacheSettings(au, cs)
+	return NewMinderWithCacheSettings(au, defaultCacheSettings)
 }
 
 func NewMinderWithCacheSettings(
@@ -167,8 +169,23 @@ func NewMinderWithCacheSettings(
 	if au == nil {
 		panic("nil active user")
 	}
+	app, err := GetApp(au)
+	if err != nil {
+		// Only a different type registered under AppID: a programming error.
+		panic(err)
+	}
+	return newMinder(app, au, cs)
+}
+
+// newMinder makes a Minder for au, whose realtime App is app.
+func newMinder(
+	app *App,
+	au *libclient.UserContext,
+	cs libclient.CacheSettings,
+) *Minder {
 	ret := &Minder{
 		au:         au,
+		app:        app,
 		msgIDCache: NewLRU[proto.RTMsgID, proto.RTMsgSeq](10_000),
 	}
 	ret.base = libclient.NewBaseMinder(
@@ -2538,31 +2555,32 @@ const laterMarkTimeout = 20 * time.Second
 
 // markLater marks chid read through seq once the view that built, verified
 // and showed the page through seq has returned, so the mark costs the view no
-// round trip and is never sent for a page that failed. It runs on a fresh
-// context (libclient.DetachFromOperation) carrying only the view's log tags:
-// not cancelled with the view, not in its RPC stats, and outside its load-me
-// and prefetch scopes. Its send is bounded by laterMarkTimeout; a mark the
-// server didn't take (unreachable, or out of time) is queued for the outbox
-// drain, as any mark is.
+// round trip and is never sent for a page that failed. Before the view
+// returns, it raises the channel's local read floor, so the user's inbox shows
+// the read at once (readFloors). The send runs on a fresh context
+// (libclient.DetachFromOperation) carrying only the view's log tags: not
+// cancelled with the view, not in its RPC stats, and outside its load-me and
+// prefetch scopes. It is bounded by laterMarkTimeout; a mark the server
+// didn't take (unreachable, or out of time) is queued for the outbox drain,
+// as any mark is. A mark the server rejected retracts its floor.
 func (d *Minder) markLater(m MetaContext, chid proto.RTChannelID, seq proto.RTMsgSeq) {
 	local := NewMetaContext(libclient.DetachFromOperation(m.Base()))
-	app, err := GetApp(d.au)
-	if err != nil {
-		// No App to track the mark on, so no later sync could wait for
-		// it: mark now rather than risk a sync that misses it.
-		local.Warnw("GetThreadView", "stage", "markLater", "err", err)
-		err = d.readThroughChidSplit(local, local, chid, seq, false, false)
-		if err != nil {
-			local.Warnw("GetThreadView", "stage", "markLater", "err", err)
-		}
-		return
-	}
-	done := app.laterMarks.start()
+	d.app.readFloors.raise(chid, seq)
+	done := d.app.laterMarks.start()
 	go func() {
 		defer done()
 		send, cancel := local.Base().WithContextTimeout(laterMarkTimeout)
 		defer cancel()
-		err := d.readThroughChidSplit(NewMetaContext(send), local, chid, seq, false, false)
+		err := d.attemptReadThrough(NewMetaContext(send), chid, seq, false, false)
+		switch {
+		case err == nil:
+			err = d.clearPendingMarks(local,
+				map[pendingKey]proto.RTMsgSeq{{chid: chid, explicit: false}: seq})
+		case core.IsTransportError(err):
+			err = d.queuePendingMark(local, chid, seq, false, false)
+		default:
+			d.app.readFloors.retract(chid, seq)
+		}
 		if err != nil {
 			local.Warnw("GetThreadView", "stage", "markLater", "err", err)
 		}
@@ -2570,15 +2588,11 @@ func (d *Minder) markLater(m MetaContext, chid proto.RTChannelID, seq proto.RTMs
 }
 
 // WaitLaterMarks waits until every mark markLater started has been sent or
-// queued: GetThreadView returns before its head page's read pointer moves, so
-// a caller (a test) that needs to observe the moved pointer waits here first.
-// An inbox sync does this itself.
+// queued: GetThreadView returns before its head page's read pointer moves on
+// the server, so a caller (a test) that needs the server to have the moved
+// pointer waits here first. The local inbox needs no wait (readFloors).
 func (d *Minder) WaitLaterMarks() {
-	app, err := GetApp(d.au)
-	if err != nil {
-		return
-	}
-	_ = app.laterMarks.wait(context.Background())
+	_ = d.app.laterMarks.wait(context.Background())
 }
 
 // threadMessageToView converts a decrypted ThreadMessage to the app-layer

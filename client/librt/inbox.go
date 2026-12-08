@@ -134,14 +134,6 @@ func (d *Minder) SyncInboxWithPageSize(
 	if err != nil {
 		return nil, err
 	}
-	// Read-your-writes: a thread the user viewed before this sync marks
-	// itself read only after its view returned (markLater). Let those marks
-	// reach the server first, so the delta carries the moved read pointers
-	// rather than leaving the thread unread until some later sync.
-	err = app.laterMarks.wait(m.Ctx())
-	if err != nil {
-		return nil, err
-	}
 	lk := app.inboxSyncLock(appID)
 	lk.Lock()
 	defer lk.Unlock()
@@ -317,7 +309,10 @@ func (d *Minder) LocalInbox(
 			m.Warnw("LocalInbox", "stage", "render", "chid", chid, "err", err)
 			continue
 		}
-		if pm := pendingMark[chid]; pm > rv.ReadThrough {
+		// The user's own just-viewed reads (markLater) count at once, ahead
+		// of the server and of any sync that raced their marks.
+		pm := max(pendingMark[chid], d.app.readFloors.above(chid, row.ReadThrough))
+		if pm > rv.ReadThrough {
 			rv.ReadThrough = pm
 			rv.NumUnread = 0
 			if rv.LastSeq > pm {

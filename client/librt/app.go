@@ -23,7 +23,9 @@ type App struct {
 	inboxSyncLocks map[proto.RTAppID]*sync.Mutex
 
 	// Read marks sent after their thread view returned (markLater), from
-	// any of this user's Minders; an inbox sync waits for them first.
+	// any of this user's Minders: the local read pointers they set at once,
+	// and the sends still in flight.
+	readFloors readFloors
 	laterMarks laterMarks
 }
 
@@ -63,7 +65,7 @@ func (a *App) Minder(m MetaContext, actingAs lcl.ConfigTeam) (*Minder, error) {
 	defer a.Unlock()
 	var ret *Minder
 	if ret = a.teams[key]; ret == nil {
-		ret = NewMinder(a.parent)
+		ret = newMinder(a, a.parent, defaultCacheSettings)
 		a.teams[key] = ret
 	}
 	return ret, nil
@@ -76,7 +78,7 @@ func (a *App) UserMinder() *Minder {
 	a.Lock()
 	defer a.Unlock()
 	if a.user == nil {
-		a.user = NewMinder(a.parent)
+		a.user = newMinder(a, a.parent, defaultCacheSettings)
 	}
 	return a.user
 }
