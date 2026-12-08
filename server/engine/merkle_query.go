@@ -88,9 +88,9 @@ func (c *MerkleQueryClientConn) MLookup(ctx context.Context, arg rem.MerkleMLook
 	if err != nil {
 		return ret, err
 	}
-	// One span per phase, so a slow lookup shows whether it waited on the
-	// engine lock (merkle.rlock) or a DB connection (pg.acquire), walked the
-	// tree (one pg.SELECT per node), or compressed the paths.
+	// One span per phase, so a slow lookup shows whether it waited on a DB
+	// connection (pg.acquire), walked the tree (one pg.SELECT per node), or
+	// compressed the paths.
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("merkle.keys", len(arg.Keys)))
 	var path *merkle.LookupPathsRes
 	err = m.Step("merkle.lookup_paths", func(m shared.MetaContext) (err error) {

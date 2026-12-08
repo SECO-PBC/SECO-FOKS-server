@@ -107,12 +107,16 @@ func (t *Telemetry) wrapRPC(
 // batched loads), as the RPC it stands in for: its own span, latency, and
 // error or expected-error counts under method. A batched load then shows in
 // telemetry as the standalone call would, rather than vanishing into a
-// successful batch.
+// successful batch. If ctx carries a start delay (WithSyncQueued), the span
+// gets it as sync.queued_ms.
 func (t *Telemetry) ObserveCall(ctx context.Context, method string, f func(context.Context) error) error {
 	if t == nil || !t.Enabled() {
 		return f(ctx)
 	}
 	h := t.wrapRPC(method, func(ctx context.Context, _ interface{}) (interface{}, error) {
+		if d, ok := SyncQueued(ctx); ok {
+			trace.SpanFromContext(ctx).SetAttributes(attribute.Float64("sync.queued_ms", ms(d)))
+		}
 		return nil, f(ctx)
 	})
 	_, err := h(ctx, nil)

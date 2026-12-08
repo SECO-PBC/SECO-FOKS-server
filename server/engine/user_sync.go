@@ -92,7 +92,7 @@ func runSyncBatch(
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			reply, err := run(withSyncQueued(ctx, time.Since(start)), i)
+			reply, err := run(shared.WithSyncQueued(ctx, time.Since(start)), i)
 			if err != nil {
 				ret[i] = rem.NewSyncResultWithFalse(core.ErrorToStatus(err))
 				return
@@ -129,28 +129,6 @@ func runSyncBatch(
 	return ret
 }
 
-type syncQueuedKey struct{}
-
-// withSyncQueued records on ctx how long after the batch began a call
-// started: zero for the first syncParallelism calls, and for later ones the
-// wait for slots to free up, including the waits of the calls before it in
-// line (calls start in order).
-func withSyncQueued(ctx context.Context, d time.Duration) context.Context {
-	return context.WithValue(ctx, syncQueuedKey{}, d)
-}
-
-// markSyncCall puts the call's start delay on its span (the span of the
-// method it stands in for), so a trace tells a slow call from one that
-// started late.
-func markSyncCall(ctx context.Context) {
-	d, ok := ctx.Value(syncQueuedKey{}).(time.Duration)
-	if !ok {
-		return
-	}
-	trace.SpanFromContext(ctx).SetAttributes(
-		attribute.Float64("sync.queued_ms", float64(d)/float64(time.Millisecond)))
-}
-
 func (c *UserClientConn) syncOne(ctx context.Context, call rem.SyncCall) (rem.SyncReply, error) {
 	var ret rem.SyncReply
 	typ, err := call.GetT()
@@ -158,13 +136,9 @@ func (c *UserClientConn) syncOne(ctx context.Context, call rem.SyncCall) (rem.Sy
 		return ret, err
 	}
 	// Each load is observed under the method it stands in for, as if it had
-	// come on its own (Telemetry.ObserveCall).
+	// come on its own, with its start delay (Telemetry.ObserveCall).
 	observe := func(method string, f func(ctx context.Context) error) error {
-		return shared.NewMetaContextConn(ctx, c).G().Telemetry().ObserveCall(ctx, method,
-			func(ctx context.Context) error {
-				markSyncCall(ctx)
-				return f(ctx)
-			})
+		return shared.NewMetaContextConn(ctx, c).G().Telemetry().ObserveCall(ctx, method, f)
 	}
 	switch typ {
 	case rem.SyncCallType_LoadUserChain:

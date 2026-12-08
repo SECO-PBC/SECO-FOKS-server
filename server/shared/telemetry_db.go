@@ -153,43 +153,52 @@ func pgErrClass(err error) string {
 	}
 }
 
+// pgAcquireSpanMin is the shortest acquire that gets a pg.acquire span.
+// Taking an idle connection takes microseconds and happens in nearly every
+// RPC; a span for each would add one to nearly every trace and show
+// nothing. Waiting on a full pool, or dialing a new connection, takes
+// longer. foks.db.pool.acquire.duration records every acquire either way.
+const pgAcquireSpanMin = time.Millisecond
+
 type pgAcquireState struct {
-	start time.Time
-	span  trace.Span
+	start  time.Time
+	parent context.Context
 }
 
-// TraceAcquireStart times a wait for a pooled connection. Under a sampled
-// parent it also opens a pg.acquire span, so a trace shows a handler stalled
-// on a full pool as a span rather than as an unexplained gap between queries.
 func (p *pgTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	if pgTelemetryOff(ctx) {
 		return ctx
 	}
-	st := &pgAcquireState{start: time.Now()}
-	if trace.SpanFromContext(ctx).IsRecording() {
-		// pgx runs the acquire (and any dial it needs) under the returned
-		// context, so that work nests under pg.acquire.
-		ctx, st.span = p.t.tracer.Start(ctx, "pg.acquire",
-			trace.WithAttributes(p.dbType,
-				attribute.String("resource.name", "pg.acquire "+p.dbType.Value.AsString())),
-		)
-	}
-	return context.WithValue(ctx, pgAcquireKey{}, st)
+	return context.WithValue(ctx, pgAcquireKey{}, &pgAcquireState{start: time.Now(), parent: ctx})
 }
 
+// TraceAcquireEnd records the wait, and under a sampled parent, if it took
+// at least pgAcquireSpanMin, a pg.acquire span backdated to its start. A
+// trace then shows a handler stalled on a full pool as a span rather than
+// as a gap between queries. The span is made afterwards because only then
+// is the wait known; pgx records nothing of ours during an acquire, so
+// nothing needs to nest under it.
 func (p *pgTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	st, ok := ctx.Value(pgAcquireKey{}).(*pgAcquireState)
 	if !ok {
 		return
 	}
-	p.t.inst.dbAcquireDuration.Record(ctx, ms(time.Since(st.start)), p.accOpt)
-	if st.span == nil {
+	end := time.Now()
+	wait := end.Sub(st.start)
+	p.t.inst.dbAcquireDuration.Record(ctx, ms(wait), p.accOpt)
+	if wait < pgAcquireSpanMin && data.Err == nil {
 		return
 	}
+	_, span := p.t.childSpan(st.parent, "pg.acquire",
+		trace.WithTimestamp(st.start),
+		trace.WithAttributes(p.dbType,
+			attribute.String("resource.name", "pg.acquire "+p.dbType.Value.AsString())),
+	)
 	if data.Err != nil {
-		st.span.SetStatus(codes.Error, pgErrClass(data.Err))
+		// No error status: the RPC span carries the failure (see Step).
+		span.SetAttributes(attribute.String("db.response.status_code", pgErrClass(data.Err)))
 	}
-	st.span.End()
+	span.End(trace.WithTimestamp(end))
 }
 
 // childSpan starts a span only under a recording parent (an RPC span or one

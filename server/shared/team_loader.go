@@ -439,35 +439,41 @@ func (l *TeamLoader) Run(m MetaContext) error {
 		return err
 	}
 
-	// Each step is its own span (team_loader.<step>), so a trace shows which
-	// one a slow load spent its time in, including the merkle RPC and any
-	// wait for the DB connection (init), which have no query spans of their
-	// own to show them.
+	// Each step that does I/O is its own span (team_loader.<step>), so a
+	// trace shows which one a slow load spent its time in, including the
+	// merkle RPC, which has no query spans of its own to show it. Steps
+	// that do none (argument checks, loads the caller didn't ask for) run
+	// without one.
 	steps := []struct {
-		name string
-		f    func(m MetaContext) error
+		name   StepName
+		f      func(m MetaContext) error
+		traced bool
 	}{
-		{"team_loader.init", l.init},
-		{"team_loader.check_args", l.checkArgs},
-		{"team_loader.check_perms", l.checkPerms},
-		{"team_loader.load_name", l.loadName},
+		{"team_loader.init", l.init, true},
+		{"team_loader.check_args", l.checkArgs, false},
+		{"team_loader.check_perms", l.checkPerms, true},
+		{"team_loader.load_name", l.loadName, true},
 		{"team_loader.load_tree_locations", func(m MetaContext) (err error) {
 			l.Locs, l.Res.Locations, err = l.cl.LoadTreeLocations(m)
 			return err
-		}},
+		}, true},
 		{"team_loader.load_chain", func(m MetaContext) (err error) {
 			l.Res.Links, err = l.cl.LoadChain(m)
 			return err
-		}},
-		{"team_loader.load_committed_data", l.loadCommittedData},
-		{"team_loader.load_key_boxes", l.loadKeyBoxes},
-		{"team_loader.load_merkle", l.loadMerkle},
-		{"team_loader.load_removal_key", l.loadRemovalKey},
-		{"team_loader.load_remote_view_tokens", l.loadRemoteViewTokens},
-		{"team_loader.load_hepks", l.loadHEPKs},
+		}, true},
+		{"team_loader.load_committed_data", l.loadCommittedData, true},
+		{"team_loader.load_key_boxes", l.loadKeyBoxes, true},
+		{"team_loader.load_merkle", l.loadMerkle, true},
+		{"team_loader.load_removal_key", l.loadRemovalKey, l.Arg.LoadRemovalKey},
+		{"team_loader.load_remote_view_tokens", l.loadRemoteViewTokens, l.Arg.LoadRemoteViewTokens},
+		{"team_loader.load_hepks", l.loadHEPKs, true},
 	}
 	for _, s := range steps {
-		if err := m.Step(s.name, s.f); err != nil {
+		run := s.f
+		if s.traced {
+			run = func(m MetaContext) error { return m.Step(s.name, s.f) }
+		}
+		if err := run(m); err != nil {
 			return err
 		}
 	}

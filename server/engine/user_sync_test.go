@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,11 +13,11 @@ import (
 	"github.com/foks-proj/go-foks/lib/core"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/foks-proj/go-foks/proto/rem"
+	"github.com/foks-proj/go-foks/server/shared"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
 )
 
 func syncListReply(n int) rem.SyncReply {
@@ -116,7 +117,7 @@ func TestSyncBatchCancelled(t *testing.T) {
 }
 
 // TestSyncBatchTelemetry: the batch span gets its call count, answer size
-// and too-big count, and each call's span its start delay.
+// and too-big count.
 func TestSyncBatchTelemetry(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tr := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)).Tracer("test")
@@ -125,81 +126,49 @@ func TestSyncBatchTelemetry(t *testing.T) {
 	bigSz := syncResultSize(t, rem.NewSyncResultWithTrue(big))
 
 	ctx, batch := tr.Start(context.Background(), "User.sync")
-	runSyncBatch(ctx, 2, smallSz+bigSz-1, func(ctx context.Context, i int) (rem.SyncReply, error) {
-		ctx, call := tr.Start(ctx, "call")
-		defer call.End()
-		markSyncCall(ctx)
+	runSyncBatch(ctx, 2, smallSz+bigSz-1, func(_ context.Context, i int) (rem.SyncReply, error) {
 		return []rem.SyncReply{small, big}[i], nil
 	})
 	batch.End()
 
-	attrs := func(name string) []map[attribute.Key]attribute.Value {
-		var ret []map[attribute.Key]attribute.Value
-		for _, s := range rec.Ended() {
-			if s.Name() == name {
-				m := map[attribute.Key]attribute.Value{}
-				for _, kv := range s.Attributes() {
-					m[kv.Key] = kv.Value
-				}
-				ret = append(ret, m)
-			}
-		}
-		return ret
+	spans := rec.Ended()
+	require.Len(t, spans, 1)
+	attrs := map[attribute.Key]attribute.Value{}
+	for _, kv := range spans[0].Attributes() {
+		attrs[kv.Key] = kv.Value
 	}
-	b := attrs("User.sync")
-	require.Len(t, b, 1)
-	require.Equal(t, int64(2), b[0]["sync.calls"].AsInt64())
-	require.Equal(t, int64(1), b[0]["sync.too_big"].AsInt64())
+	require.Equal(t, int64(2), attrs["sync.calls"].AsInt64())
+	require.Equal(t, int64(1), attrs["sync.too_big"].AsInt64())
 	// Whichever of the two finished first was kept.
-	kept := b[0]["sync.reply_bytes"].AsInt64()
-	require.Contains(t, []int64{int64(smallSz), int64(bigSz)}, kept)
-	calls := attrs("call")
-	require.Len(t, calls, 2)
-	for _, c := range calls {
-		require.GreaterOrEqual(t, c["sync.queued_ms"].AsFloat64(), 0.0)
-		require.Equal(t, attribute.FLOAT64, c["sync.queued_ms"].Type())
-	}
+	require.Contains(t, []int64{int64(smallSz), int64(bigSz)}, attrs["sync.reply_bytes"].AsInt64())
+}
 
-	// A call past the first syncParallelism waits for a slot, and says so.
-	rec2 := tracetest.NewSpanRecorder()
-	tr2 := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec2)).Tracer("test")
+// TestSyncBatchQueued: each call's context carries how long after the batch
+// began it started, which ObserveCall puts on its span. A call past the
+// first syncParallelism waits for a slot, and says so.
+func TestSyncBatchQueued(t *testing.T) {
 	const hold = 30 * time.Millisecond
 	n := syncParallelism + 1
 	release := make(chan struct{})
-	time.AfterFunc(hold, func() { close(release) })
+	var arm sync.Once
+	queued := make([]time.Duration, n)
+	marked := make([]bool, n)
 	runSyncBatch(context.Background(), n, rem.MaxSyncReplyBytes, func(ctx context.Context, i int) (rem.SyncReply, error) {
-		ctx, call := tr2.Start(ctx, "call", trace.WithAttributes(attribute.Int("i", i)))
-		defer call.End()
-		markSyncCall(ctx)
+		queued[i], marked[i] = shared.SyncQueued(ctx)
 		if i < syncParallelism {
+			// Armed after the batch began, so the late call's delay is
+			// at least hold.
+			arm.Do(func() { time.AfterFunc(hold, func() { close(release) }) })
 			<-release
 		}
-		return small, nil
+		return syncListReply(1), nil
 	})
-	var late, early int
-	for _, s := range rec2.Ended() {
-		var i int64
-		var q float64
-		for _, kv := range s.Attributes() {
-			switch kv.Key {
-			case "i":
-				i = kv.Value.AsInt64()
-			case "sync.queued_ms":
-				q = kv.Value.AsFloat64()
-			}
-		}
-		if i == int64(syncParallelism) {
-			require.GreaterOrEqual(t, q, float64(hold/time.Millisecond))
-			late++
+	for i, d := range queued {
+		require.True(t, marked[i])
+		if i == syncParallelism {
+			require.GreaterOrEqual(t, d, hold)
 		} else {
-			require.Less(t, q, float64(hold/time.Millisecond))
-			early++
+			require.Less(t, d, hold)
 		}
 	}
-	require.Equal(t, 1, late)
-	require.Equal(t, syncParallelism, early)
-
-	// Without a recording span nothing is set and nothing breaks.
-	markSyncCall(context.Background())
-	require.False(t, trace.SpanFromContext(context.Background()).IsRecording())
 }

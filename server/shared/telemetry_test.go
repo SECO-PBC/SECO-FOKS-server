@@ -22,7 +22,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // allowedTelemetryKeys is the complete set of attribute keys server telemetry
@@ -725,25 +724,44 @@ func TestPgAcquireSpan(t *testing.T) {
 	h.t.InstallPgTracer(cfg, DbTypeUsers.ToString())
 	tr := cfg.ConnConfig.Tracer.(*pgTracer)
 
-	// No parent: the wait is a metric only.
+	// No parent: the wait is a metric only, however long.
 	a := tr.TraceAcquireStart(context.Background(), nil, pgxpool.TraceAcquireStartData{})
+	time.Sleep(2 * pgAcquireSpanMin)
 	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{})
 	require.Empty(t, h.spans.Ended())
 
 	ctx, parent := h.t.tracer.Start(context.Background(), "parent")
-	a = tr.TraceAcquireStart(ctx, nil, pgxpool.TraceAcquireStartData{})
-	// Work pgx does during the acquire (a dial) nests under pg.acquire.
-	acqID := trace.SpanFromContext(a).SpanContext().SpanID()
-	require.NotEqual(t, parent.SpanContext().SpanID(), acqID)
-	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{Err: context.DeadlineExceeded})
-	parent.End()
 
+	// A quick acquire (an idle connection): no span.
+	a = tr.TraceAcquireStart(ctx, nil, pgxpool.TraceAcquireStartData{})
+	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{})
+	require.Empty(t, h.spans.Ended())
+
+	// A wait: a span under the caller's, backdated to the acquire's start.
+	before := time.Now()
+	a = tr.TraceAcquireStart(ctx, nil, pgxpool.TraceAcquireStartData{})
+	time.Sleep(2 * pgAcquireSpanMin)
+	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{})
 	s := spanByName(t, h.spans.Ended(), "pg.acquire")
 	require.Equal(t, parent.SpanContext().SpanID(), s.Parent().SpanID())
 	require.Equal(t, DbTypeUsers.ToString(), spanAttr(s, "db.type").AsString())
-	require.Equal(t, codes.Error, s.Status().Code)
-	require.Equal(t, "deadline", s.Status().Description)
-	require.Equal(t, acqID, s.SpanContext().SpanID())
+	require.False(t, s.StartTime().Before(before))
+	require.GreaterOrEqual(t, s.EndTime().Sub(s.StartTime()), 2*pgAcquireSpanMin)
+
+	// A failed acquire, however quick: a span with the error class, and no
+	// error status (the RPC span carries the failure).
+	a = tr.TraceAcquireStart(ctx, nil, pgxpool.TraceAcquireStartData{})
+	tr.TraceAcquireEnd(a, nil, pgxpool.TraceAcquireEndData{Err: context.DeadlineExceeded})
+	parent.End()
+	var failed sdktrace.ReadOnlySpan
+	for _, sp := range h.spans.Ended() {
+		if sp.Name() == "pg.acquire" && spanAttr(sp, "db.response.status_code").AsString() != "" {
+			failed = sp
+		}
+	}
+	require.NotNil(t, failed)
+	require.Equal(t, "deadline", spanAttr(failed, "db.response.status_code").AsString())
+	require.Equal(t, codes.Unset, failed.Status().Code)
 	h.assertPrivate(t)
 }
 
@@ -773,7 +791,10 @@ func TestStep(t *testing.T) {
 	require.Equal(t, parent.SpanContext().SpanID(), outer.Parent().SpanID())
 	require.Equal(t, outer.SpanContext().SpanID(), inner.Parent().SpanID())
 	require.Equal(t, "merkle.mlookup", spanAttr(inner, "resource.name").AsString())
-	require.Equal(t, codes.Error, inner.Status().Code)
+	// error.code only: the RPC span carries the error status.
+	require.Equal(t, codes.Unset, inner.Status().Code)
+	require.Equal(t, codes.Unset, outer.Status().Code)
+	require.Equal(t, "PERMISSION_ERROR", spanAttr(outer, "error.code").AsString())
 	require.Equal(t, "PERMISSION_ERROR", spanAttr(inner, "error.code").AsString())
 	h.assertPrivate(t)
 }
@@ -785,4 +806,24 @@ func TestStepDisabledRuns(t *testing.T) {
 	ran := false
 	require.NoError(t, m.Step("x", func(MetaContext) error { ran = true; return nil }))
 	require.True(t, ran)
+}
+
+// TestObserveCallSyncQueued: a batched call's start delay lands on the span
+// of the method it stands in for.
+func TestObserveCallSyncQueued(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+	ctx, parent := h.t.tracer.Start(context.Background(), "User.sync")
+	require.NoError(t, h.t.ObserveCall(WithSyncQueued(ctx, 7*time.Millisecond), "TeamLoader.loadTeamChain",
+		func(context.Context) error { return nil }))
+	require.NoError(t, h.t.ObserveCall(ctx, "User.loadUserChain",
+		func(context.Context) error { return nil }))
+	parent.End()
+
+	s := spanByName(t, h.spans.Ended(), "TeamLoader.loadTeamChain")
+	require.Equal(t, parent.SpanContext().SpanID(), s.Parent().SpanID())
+	require.InDelta(t, 7.0, spanAttr(s, "sync.queued_ms").AsFloat64(), 1e-9)
+	// No delay on ctx, no attribute.
+	u := spanByName(t, h.spans.Ended(), "User.loadUserChain")
+	require.Equal(t, attribute.INVALID, spanAttr(u, "sync.queued_ms").Type())
+	h.assertPrivate(t)
 }
