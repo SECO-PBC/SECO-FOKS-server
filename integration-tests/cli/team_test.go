@@ -25,6 +25,13 @@ func newUserWithAgentAtVHost(t *testing.T, a *testAgent, i int) {
 	vh := vHost(t, i)
 	signupUi := newMockSignupUI().withDeviceKey().withDeviceName(name).withServer(vh.Addr)
 	a.runCmdWithUIs(t, libclient.UIs{Signup: signupUi}, "--simple-ui", "signup")
+	// The new device key can sign only once the merkle batcher has stamped
+	// its provision_epno, which takes two passes: one queues the signup's
+	// leaves into a tree the builder makes, the next sees them there and
+	// commits. Without both, the caller's next signed write races any
+	// background poker and fails with SigningKeyNotFullyProvisionedError.
+	merklePoke(t)
+	merklePoke(t)
 }
 
 func TestCreateInviteSequence(t *testing.T) {

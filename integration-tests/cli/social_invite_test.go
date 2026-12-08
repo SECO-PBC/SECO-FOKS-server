@@ -60,7 +60,9 @@ func newSocialInviteRun(t *testing.T, team string) *socialInviteRun {
 	y.runAgent(t)
 	t.Cleanup(func() { y.stop(t) })
 	var view lcl.SocialInviteLocalView
-	y.runCmdToJSON(t, &view, "social-invite", "fetch", "--host", host, seed)
+	// A seed is base64url, so 1 in 64 starts with '-'; "--" stops the flag
+	// parser reading it as a shorthand flag.
+	y.runCmdToJSON(t, &view, "social-invite", "fetch", "--host", host, "--", seed)
 	require.Equal(t, cres.Id, view.Id)
 	require.Equal(t, proto.SocialInviteState_Open, view.State)
 	require.Len(t, view.Msgs, 1)
@@ -85,7 +87,7 @@ func (r *socialInviteRun) aliceRow(t *testing.T) lcl.SocialInviteLocalRow {
 
 func (r *socialInviteRun) bobView(t *testing.T) lcl.SocialInviteLocalView {
 	var view lcl.SocialInviteLocalView
-	r.bob.runCmdToJSON(t, &view, "social-invite", "fetch", "--host", r.host, r.seed)
+	r.bob.runCmdToJSON(t, &view, "social-invite", "fetch", "--host", r.host, "--", r.seed)
 	return view
 }
 
@@ -96,7 +98,7 @@ func TestSocialInviteClosedHostCLI(t *testing.T) {
 
 	var bob lcl.UserMetadataAndSigchainState
 	r.bob.runCmdToJSON(t, &bob, "user", "load-me")
-	r.bob.runCmd(t, nil, "social-invite", "reply", r.seed, "1", "it's me")
+	r.bob.runCmd(t, nil, "social-invite", "reply", "--", r.seed, "1", "it's me")
 
 	row := r.aliceRow(t)
 	require.Equal(t, proto.SocialInviteState_Replied, row.State)
@@ -125,8 +127,8 @@ func TestSocialInviteAskAgainCLI(t *testing.T) {
 	defer stopper()
 	r := newSocialInviteRun(t, "si.again")
 
-	r.bob.runCmd(t, nil, "social-invite", "reply", r.seed, "1", "it's me")
-	r.alice.runCmd(t, nil, "social-invite", "ask-again", r.seed, "which summer?")
+	r.bob.runCmd(t, nil, "social-invite", "reply", "--", r.seed, "1", "it's me")
+	r.alice.runCmd(t, nil, "social-invite", "ask-again", "--", r.seed, "which summer?")
 
 	view := r.bobView(t)
 	require.Equal(t, proto.SocialInviteState_AskAgain, view.State)
@@ -134,9 +136,9 @@ func TestSocialInviteAskAgainCLI(t *testing.T) {
 	require.Equal(t, "which summer?", view.Msgs[2].Text)
 
 	// Answering the superseded turn fails; answering the new one appends.
-	err := r.bob.runCmdErr(nil, "social-invite", "reply", r.seed, "1", "stale")
+	err := r.bob.runCmdErr(nil, "social-invite", "reply", "--", r.seed, "1", "stale")
 	require.Error(t, err)
-	r.bob.runCmd(t, nil, "social-invite", "reply", r.seed, "3", "2019, at the lake")
+	r.bob.runCmd(t, nil, "social-invite", "reply", "--", r.seed, "3", "2019, at the lake")
 
 	row := r.aliceRow(t)
 	require.Equal(t, proto.SocialInviteState_Replied, row.State)
