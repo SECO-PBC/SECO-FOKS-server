@@ -84,8 +84,14 @@ func (a *AgentConn) GetDefaultServer(
 	prb, err := a.probe(m, def, 0)
 
 	// It's OK if no default host, we'll just return an empty host, this isn't an error condition
-	if _, ok := err.(core.NoDefaultHostError); ok || prb == nil {
+	if _, ok := err.(core.NoDefaultHostError); ok {
 		return res, nil
+	}
+	// Any other failure that left no probe is the caller's to see. Reporting
+	// it as "no default host" would send a nil server on to PutServer, which
+	// then fails with a misleading "no public zone found".
+	if prb == nil {
+		return res, err
 	}
 
 	srv := prb.CanonicalAddr()
