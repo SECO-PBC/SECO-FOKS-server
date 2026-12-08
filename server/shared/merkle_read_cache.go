@@ -109,6 +109,11 @@ type merkleCacheTable[V any] struct {
 	// the hash in one or the other.
 	mu       sync.Mutex
 	inflight map[proto.MerkleNodeHash]*merkleLoad[V]
+
+	// evictions counts entries the LRU dropped to make room. Nothing else
+	// removes entries, so a nonzero rate means the table is full and
+	// lookups are re-reading nodes they once had.
+	evictions atomic.Int64
 }
 
 // errMerkleLoadAborted is a load's answer if it never finished (load
@@ -127,16 +132,17 @@ type merkleLoad[V any] struct {
 }
 
 func newMerkleCacheTable[V any](size int, opts *merkleCacheReadOpts, clone func(V) V) *merkleCacheTable[V] {
-	e, err := lru.New[proto.MerkleNodeHash, V](size)
-	if err != nil {
-		panic(err) // only for a size <= 0, a programming error
-	}
-	return &merkleCacheTable[V]{
-		entries:  e,
+	c := &merkleCacheTable[V]{
 		opts:     opts,
 		clone:    clone,
 		inflight: map[proto.MerkleNodeHash]*merkleLoad[V]{},
 	}
+	e, err := lru.NewWithEvict(size, func(proto.MerkleNodeHash, V) { c.evictions.Add(1) })
+	if err != nil {
+		panic(err) // only for a size <= 0, a programming error
+	}
+	c.entries = e
+	return c
 }
 
 // get returns the value with hash h, from the cache or from load, which
@@ -235,6 +241,12 @@ func newMerkleReadCache(nodes, leaves int) *MerkleReadCache {
 // Len is how many nodes and leaves are cached.
 func (c *MerkleReadCache) Len() (nodes, leaves int) {
 	return c.nodes.entries.Len(), c.leaves.entries.Len()
+}
+
+// Evictions is how many nodes and leaves the cache has dropped to make
+// room, since it was made.
+func (c *MerkleReadCache) Evictions() (nodes, leaves int64) {
+	return c.nodes.evictions.Load(), c.leaves.evictions.Load()
 }
 
 func cloneBytes(b []byte) []byte {

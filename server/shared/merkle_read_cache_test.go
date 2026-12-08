@@ -326,6 +326,24 @@ func TestMerkleCacheLoadPanicFreesWaiters(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// A full table drops its least recently used entry for a new one, and
+// counts it; re-adding a cached hash drops nothing.
+func TestMerkleCacheCountsEvictions(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+	c := newMerkleReadCache(2, 2)
+	load := func() (*merkle.Node, error) { return testNode(), nil }
+	for _, i := range []byte{1, 2, 1, 3} {
+		_, err := c.nodes.get(context.Background(), h.t, testPrefixedHash(i).Hash, load)
+		require.NoError(t, err)
+	}
+	c.nodes.entries.Add(*testPrefixedHash(3).Hash, *testNode())
+	nodes, leaves := c.Evictions()
+	require.EqualValues(t, 1, nodes)
+	require.EqualValues(t, 0, leaves)
+	n, _ := c.Len()
+	require.Equal(t, 2, n)
+}
+
 // cloneNode names each field by hand. If lib/merkle adds one, this fails,
 // rather than cache hits silently returning nodes without it.
 func TestCloneNodeCoversEveryField(t *testing.T) {
@@ -351,7 +369,7 @@ func TestCloneNodeCoversEveryField(t *testing.T) {
 	require.Equal(t, merkle.Node{}, cloneNode(merkle.Node{}))
 }
 
-func TestMerkleReadCacheEntriesGauge(t *testing.T) {
+func TestMerkleReadCacheObservables(t *testing.T) {
 	h := newTelemetryHarness(t, false)
 	require.NoError(t, registerMerkleCacheObservables(h.g, h.t))
 	require.Nil(t, findMetric(h.collect(t), "foks.merkle.node_cache.entries"),
@@ -373,6 +391,18 @@ func TestMerkleReadCacheEntriesGauge(t *testing.T) {
 		got[v.AsString()] = p.Value
 	}
 	require.Equal(t, map[string]int64{"node": 1, "leaf": 0}, got)
+
+	ev := findMetric(h.collect(t), "foks.merkle.node_cache.evictions")
+	require.NotNil(t, ev)
+	sum := ev.Data.(metricdata.Sum[int64])
+	require.True(t, sum.IsMonotonic)
+	require.Equal(t, metricdata.CumulativeTemporality, sum.Temporality)
+	evs := map[string]int64{}
+	for _, p := range sum.DataPoints {
+		v, _ := p.Attributes.Value("merkle.cache.kind")
+		evs[v.AsString()] = p.Value
+	}
+	require.Equal(t, map[string]int64{"node": 0, "leaf": 0}, evs)
 	require.Same(t, h.g.MerkleReadCache(), h.g.MerkleReadCache())
 	h.assertPrivate(t)
 }
