@@ -5,13 +5,15 @@ package shared
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 
 	"github.com/foks-proj/go-foks/lib/merkle"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	"golang.org/x/sync/singleflight"
 )
 
 // Fork-only. A lookup walks the merkle tree from the root, one SELECT per
@@ -97,11 +99,31 @@ func (t *Telemetry) merkleCacheRead(ctx context.Context, opts *merkleCacheReadOp
 // the same new root and upper nodes at once.
 type merkleCacheTable[V any] struct {
 	entries *lru.Cache[proto.MerkleNodeHash, V]
-	flight  singleflight.Group
 	opts    *merkleCacheReadOpts
 	// clone copies a value so that no two callers, or a caller and the
 	// cache, share memory.
 	clone func(V) V
+
+	// mu guards inflight, and orders it against entries: a load adds its
+	// value to entries before leaving inflight, so a reader holding mu sees
+	// the hash in one or the other.
+	mu       sync.Mutex
+	inflight map[proto.MerkleNodeHash]*merkleLoad[V]
+}
+
+// errMerkleLoadAborted is a load's answer if it never finished (load
+// panicked); its waiters then run their own.
+var errMerkleLoadAborted = errors.New("merkle cache: load did not finish")
+
+// merkleLoad is one SELECT that other readers of the same hash wait for.
+// The reader that started it runs it on its own connection and context,
+// and waits for it: it can't hand the query to another goroutine, since
+// RunRead releases that connection when the reader returns.
+type merkleLoad[V any] struct {
+	done    chan struct{} // closed when v and err are set
+	v       V
+	err     error
+	waiting atomic.Int32 // readers waiting on done, for tests
 }
 
 func newMerkleCacheTable[V any](size int, opts *merkleCacheReadOpts, clone func(V) V) *merkleCacheTable[V] {
@@ -109,7 +131,12 @@ func newMerkleCacheTable[V any](size int, opts *merkleCacheReadOpts, clone func(
 	if err != nil {
 		panic(err) // only for a size <= 0, a programming error
 	}
-	return &merkleCacheTable[V]{entries: e, opts: opts, clone: clone}
+	return &merkleCacheTable[V]{
+		entries:  e,
+		opts:     opts,
+		clone:    clone,
+		inflight: map[proto.MerkleNodeHash]*merkleLoad[V]{},
+	}
 }
 
 // get returns the value with hash h, from the cache or from load, which
@@ -121,12 +148,64 @@ func (c *merkleCacheTable[V]) get(
 	h *proto.MerkleNodeHash,
 	load func() (*V, error),
 ) (*V, error) {
-	if v, ok := c.entries.Get(*h); ok {
+	hit := func(v V) *V {
 		tel.merkleCacheRead(ctx, c.opts, merkleCacheHit)
 		ret := c.clone(v)
-		return &ret, nil
+		return &ret
 	}
-	loadAndKeep := func() (*V, error) {
+	if v, ok := c.entries.Get(*h); ok {
+		return hit(v), nil
+	}
+
+	c.mu.Lock()
+	if v, ok := c.entries.Get(*h); ok { // a load finished since we looked
+		c.mu.Unlock()
+		return hit(v), nil
+	}
+	if l, ok := c.inflight[*h]; ok {
+		c.mu.Unlock()
+		tel.merkleCacheRead(ctx, c.opts, merkleCacheCoalesced)
+		return c.wait(ctx, h, l, load)
+	}
+	l := &merkleLoad[V]{done: make(chan struct{}), err: errMerkleLoadAborted}
+	c.inflight[*h] = l
+	c.mu.Unlock()
+
+	tel.merkleCacheRead(ctx, c.opts, merkleCacheMiss)
+	defer func() {
+		// Even if load panics, so that no waiter is stuck.
+		c.mu.Lock()
+		delete(c.inflight, *h)
+		c.mu.Unlock()
+		close(l.done)
+	}()
+	v, err := load()
+	if err != nil {
+		l.err = err
+		return nil, err
+	}
+	l.v, l.err = c.clone(*v), nil
+	c.entries.Add(*h, c.clone(*v)) // before the deferred delete from inflight
+	return v, nil
+}
+
+// wait takes the answer of another reader's SELECT. If this reader's
+// context ends first, it stops waiting. If that SELECT failed, maybe only
+// because its reader went away (its context, its connection), this reader
+// runs its own.
+func (c *merkleCacheTable[V]) wait(
+	ctx context.Context,
+	h *proto.MerkleNodeHash,
+	l *merkleLoad[V],
+	load func() (*V, error),
+) (*V, error) {
+	l.waiting.Add(1)
+	select {
+	case <-l.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if l.err != nil {
 		v, err := load()
 		if err != nil {
 			return nil, err
@@ -134,30 +213,7 @@ func (c *merkleCacheTable[V]) get(
 		c.entries.Add(*h, c.clone(*v))
 		return v, nil
 	}
-	ran := false
-	res, err, _ := c.flight.Do(string(h[:]), func() (any, error) {
-		ran = true
-		v, err := loadAndKeep()
-		if err != nil {
-			return nil, err
-		}
-		return *v, nil
-	})
-	switch {
-	case ran:
-		tel.merkleCacheRead(ctx, c.opts, merkleCacheMiss)
-	case err != nil:
-		// The SELECT we waited for failed, maybe only because its caller
-		// went away (its context, its connection). Ours may be fine.
-		tel.merkleCacheRead(ctx, c.opts, merkleCacheMiss)
-		return loadAndKeep()
-	default:
-		tel.merkleCacheRead(ctx, c.opts, merkleCacheCoalesced)
-	}
-	if err != nil {
-		return nil, err
-	}
-	ret := c.clone(res.(V))
+	ret := c.clone(l.v)
 	return &ret, nil
 }
 

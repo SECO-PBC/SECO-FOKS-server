@@ -17,6 +17,7 @@ import (
 	"github.com/foks-proj/go-foks/lib/merkle"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -176,94 +177,153 @@ func TestMerkleReaderLeafNotFoundNotCached(t *testing.T) {
 	require.Equal(t, map[[2]string]int64{{"leaf", "miss"}: 2, {"leaf", "hit"}: 1}, cacheReads(t, h))
 }
 
+// waitForWaiters blocks until n readers wait on the in-flight load of key.
+func waitForWaiters[V any](t *testing.T, c *merkleCacheTable[V], key *proto.MerkleNodeHash, n int32) {
+	require.Eventually(t, func() bool {
+		c.mu.Lock()
+		l := c.inflight[*key]
+		c.mu.Unlock()
+		return l != nil && l.waiting.Load() == n
+	}, 5*time.Second, time.Millisecond)
+}
+
+// startBlockedLoad starts a read whose SELECT blocks until release is
+// closed, then answers with node (or fails with err).
+func startBlockedLoad(
+	t *testing.T, h *telemetryHarness, c *MerkleReadCache, key *proto.MerkleNodeHash, err error,
+) (release chan struct{}, result chan error) {
+	entered := make(chan struct{})
+	release, result = make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, e := c.nodes.get(context.Background(), h.t, key, func() (*merkle.Node, error) {
+			close(entered)
+			<-release
+			if err != nil {
+				return nil, err
+			}
+			return testNode(), nil
+		})
+		result <- e
+	}()
+	<-entered
+	return release, result
+}
+
 // Reads of a hash nobody has cached, arriving while its SELECT runs, wait
 // for that SELECT rather than running their own.
 func TestMerkleCacheCoalescesMisses(t *testing.T) {
 	h := newTelemetryHarness(t, false)
-	ctx := context.Background()
 	c := newMerkleReadCache(8, 8)
 	key := testPrefixedHash(9).Hash
-
-	var loads atomic.Int32
-	entered, release := make(chan struct{}), make(chan struct{})
-	load := func() (*merkle.Node, error) {
-		if loads.Add(1) == 1 {
-			close(entered)
-			<-release
-		}
-		return testNode(), nil
-	}
+	release, leader := startBlockedLoad(t, h, c, key, nil)
 
 	const followers = 8
-	results := make(chan *merkle.Node, followers+1)
-	errs := make(chan error, followers+1)
-	get := func() {
-		n, err := c.nodes.get(ctx, h.t, key, load)
-		results <- n
-		errs <- err
-	}
-	go get()
-	<-entered
+	results := make(chan *merkle.Node, followers)
 	for range followers {
-		go get()
+		go func() {
+			n, err := c.nodes.get(context.Background(), h.t, key, func() (*merkle.Node, error) {
+				t.Error("a follower ran its own SELECT")
+				return nil, errors.New("unexpected")
+			})
+			assert.NoError(t, err)
+			results <- n
+		}()
 	}
-	// Let the followers reach the in-flight SELECT. One that arrives late
-	// finds the value cached instead, which the assertions also allow.
-	time.Sleep(50 * time.Millisecond)
+	waitForWaiters(t, c.nodes, key, followers)
 	close(release)
+	require.NoError(t, <-leader)
 
 	var got []*merkle.Node
-	for range followers + 1 {
-		require.NoError(t, <-errs)
+	for range followers {
 		n := <-results
 		require.Equal(t, testNode(), n)
 		for _, o := range got {
-			require.NotSame(t, o, n)
 			require.NotSame(t, &o.Prefix.Bytes[0], &n.Prefix.Bytes[0], "callers share no memory")
 		}
 		got = append(got, n)
 	}
-	require.EqualValues(t, 1, loads.Load())
-	reads := cacheReads(t, h)
-	require.EqualValues(t, 1, reads[[2]string{"node", "miss"}])
-	require.EqualValues(t, followers, reads[[2]string{"node", "coalesced"}]+reads[[2]string{"node", "hit"}])
+	require.Equal(t, map[[2]string]int64{{"node", "miss"}: 1, {"node", "coalesced"}: followers}, cacheReads(t, h))
+	h.assertPrivate(t)
 }
 
-// A failed SELECT that others waited on is not their answer: each tries its
-// own, since the failure may have been the first caller's (its context or
+// A failed SELECT that others waited on is not their answer: each runs its
+// own, since the failure may have been the first reader's (its context or
 // connection).
 func TestMerkleCacheWaiterRetriesFailedLoad(t *testing.T) {
 	h := newTelemetryHarness(t, false)
-	ctx := context.Background()
 	c := newMerkleReadCache(8, 8)
 	key := testPrefixedHash(9).Hash
+	boom := errors.New("first reader's connection died")
+	release, leader := startBlockedLoad(t, h, c, key, boom)
 
-	entered, release := make(chan struct{}), make(chan struct{})
-	boom := errors.New("first caller's connection died")
-	leaderErr := make(chan error, 1)
-	go func() {
-		_, err := c.nodes.get(ctx, h.t, key, func() (*merkle.Node, error) {
-			close(entered)
-			<-release
-			return nil, boom
-		})
-		leaderErr <- err
-	}()
-	<-entered
+	var ownLoads atomic.Int32
 	done := make(chan error, 1)
 	go func() {
-		n, err := c.nodes.get(ctx, h.t, key, func() (*merkle.Node, error) { return testNode(), nil })
+		n, err := c.nodes.get(context.Background(), h.t, key, func() (*merkle.Node, error) {
+			ownLoads.Add(1)
+			return testNode(), nil
+		})
 		if err == nil && !reflect.DeepEqual(n, testNode()) {
 			err = errors.New("wrong node")
 		}
 		done <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
+	waitForWaiters(t, c.nodes, key, 1)
 	close(release)
-	require.ErrorIs(t, <-leaderErr, boom)
+	require.ErrorIs(t, <-leader, boom)
 	require.NoError(t, <-done)
+	require.EqualValues(t, 1, ownLoads.Load())
 	nodes, _ := c.Len()
 	require.Equal(t, 1, nodes, "the waiter's own read is cached")
+}
+
+// A waiter whose context ends stops waiting, without running a SELECT.
+func TestMerkleCacheWaiterHonorsContext(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+	c := newMerkleReadCache(8, 8)
+	key := testPrefixedHash(9).Hash
+	release, leader := startBlockedLoad(t, h, c, key, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.nodes.get(ctx, h.t, key, func() (*merkle.Node, error) {
+			t.Error("a cancelled waiter ran a SELECT")
+			return nil, errors.New("unexpected")
+		})
+		done <- err
+	}()
+	waitForWaiters(t, c.nodes, key, 1)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled) // while the SELECT still runs
+	close(release)
+	require.NoError(t, <-leader)
+}
+
+// A load that panics still lets its waiters go, and they run their own.
+func TestMerkleCacheLoadPanicFreesWaiters(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+	c := newMerkleReadCache(8, 8)
+	key := testPrefixedHash(9).Hash
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer func() { _ = recover() }()
+		_, _ = c.nodes.get(context.Background(), h.t, key, func() (*merkle.Node, error) {
+			close(entered)
+			<-release
+			panic("load blew up")
+		})
+	}()
+	<-entered
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.nodes.get(context.Background(), h.t, key, func() (*merkle.Node, error) { return testNode(), nil })
+		done <- err
+	}()
+	waitForWaiters(t, c.nodes, key, 1)
+	close(release)
+	require.NoError(t, <-done)
 }
 
 // cloneNode names each field by hand. If lib/merkle adds one, this fails,
