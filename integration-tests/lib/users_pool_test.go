@@ -5,6 +5,7 @@ package lib
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,4 +112,93 @@ func TestUserServerNeedsOneUsersConn(t *testing.T) {
 		_, err = tcli.GetCurrentTeamCerts(ctx, adminTok)
 		require.NoError(t, err)
 	})
+}
+
+// TestMerkleLookupHoldsNoUsersConn: a chain load gives its foks_users
+// connection back before it asks merkle_query for its paths. That lookup is
+// an RPC to another service; a load holding a pool connection through it
+// leaves the connection idle and checked out for as long as merkle_query
+// takes, and User.sync runs 8 loads at once.
+//
+// All but one of a 4-connection users pool are held, and a hook in every
+// merkle lookup takes the last one. On a load that still held it, the hook
+// would time out.
+func TestMerkleLookupHoldsNoUsersConn(t *testing.T) {
+	tew := ForkNewTestEnvWrapperWithOpts(t, common.SetupOpts{
+		DbPoolMaxConns: map[shared.DbType]int32{shared.DbTypeUsers: 4},
+	})
+	defer tew.Shutdown()
+	tew.DirectDoubleMerklePokeInTest(t)
+	owner := tew.NewTestUser(t)
+	tew.DirectDoubleMerklePokeInTest(t)
+	const nTeams = 2
+	for range nTeams {
+		tew.makeTeamForOwner(t, owner)
+	}
+	tew.DirectDoubleMerklePokeInTest(t)
+
+	sm := tew.MetaContext()
+	cfg, err := sm.G().Config().DbConfig(sm.Ctx(), shared.DbTypeUsers)
+	require.NoError(t, err)
+	hm, cancel := sm.WithContextTimeout(10 * time.Second)
+	defer cancel()
+	for i := int32(0); i < cfg.MaxConns-1; i++ {
+		db, err := hm.Db(shared.DbTypeUsers)
+		require.NoError(t, err)
+		// Closed, not released, as in TestUserServerNeedsOneUsersConn.
+		defer func() {
+			_ = db.Hijack().Close(context.Background())
+		}()
+	}
+
+	var mu sync.Mutex
+	lookups := 0
+	var failures []error
+	restore := shared.SetMerkleLookupTestHook(func(m shared.MetaContext) {
+		// Long enough that a background loop briefly holding the free
+		// connection doesn't fail the test; a load holding it for the
+		// whole lookup does.
+		cm, cancel := m.WithContextTimeout(2 * time.Second)
+		defer cancel()
+		db, err := cm.Db(shared.DbTypeUsers)
+		mu.Lock()
+		defer mu.Unlock()
+		lookups++
+		if err != nil {
+			failures = append(failures, err)
+			return
+		}
+		db.Release()
+	})
+	defer restore()
+
+	for _, tc := range []struct {
+		name  string
+		older bool
+	}{
+		{"batched", false},
+		{"one at a time", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tew.NewClientMetaContextAtHome(t, owner, t.TempDir())
+			ctx, cancel := context.WithTimeout(m.Ctx(), 30*time.Second)
+			defer cancel()
+			m.MetaContext = m.MetaContext.WithContext(ctx)
+			if tc.older {
+				m = withOlderServer(m, "User.sync")
+			}
+			m = libclient.WithPrefetchScope(m)
+			tmm, err := m.G().TeamMinder()
+			require.NoError(t, err)
+			lst, err := tmm.ListMemberships(m, nil)
+			require.NoError(t, err)
+			require.Len(t, lst.Teams, nTeams)
+		})
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Team, membership and user chain loads each look up merkle paths.
+	require.Greater(t, lookups, 2*nTeams)
+	require.Empty(t, failures, "a merkle lookup ran while its load held the last users connection")
 }

@@ -83,12 +83,17 @@ func (u *UserLoader) Run(m MetaContext, arg rem.LoadUserChainArg) (err error) {
 		return err
 	}
 
-	err = u.loadMerkle(m)
+	err = u.loadHEPKs(m)
 	if err != nil {
 		return err
 	}
 
-	err = u.loadHEPKs(m)
+	// The merkle lookup is an RPC to another service that reads nothing
+	// from this database, and no other step needs it: do it last, without
+	// holding a pool connection (loadMerklePaths).
+	u.releaseDB()
+
+	err = u.loadMerkle(m)
 	if err != nil {
 		return err
 	}
@@ -146,7 +151,7 @@ func (u *UserLoader) loadMerkle(m MetaContext) error {
 		u.Evil.PreMerkle(u, &keys)
 	}
 
-	res, err := u.cl.LoadMerkle(m, keys)
+	res, err := loadMerklePaths(m, keys)
 	if err != nil {
 		return err
 	}
@@ -377,8 +382,20 @@ func (u *UserLoader) init(m MetaContext) error {
 }
 
 func (u *UserLoader) cleanup(m MetaContext) error {
-	u.db.Release()
+	u.releaseDB()
 	return nil
+}
+
+// releaseDB gives the foks_users connection back to the pool once the last
+// step that reads the database is done. The loader can't use it after.
+func (u *UserLoader) releaseDB() {
+	if u.db != nil {
+		u.db.Release()
+		u.db = nil
+	}
+	if u.cl != nil {
+		u.cl.db = nil
+	}
 }
 
 func NewUserLoader(loggedInUID *proto.UID, role *proto.Role) *UserLoader {
