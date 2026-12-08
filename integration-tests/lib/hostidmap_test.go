@@ -88,8 +88,17 @@ func TestHostIdMapFilter(t *testing.T) {
 // and waited for a second, a burst as large as the pool took every connection
 // and the handshakes waited on each other forever. Each case leaves exactly one
 // connection free and expects the lookup to finish with it.
+//
+// The env's servers share this pool, so the test also fails if any of them
+// holds a server-config connection while it waits for a second (the merkle
+// batcher once did, across its merkle RPC, whose TLS handshake resolves SNI
+// here).
 func TestHostIdMapColdLookupNeedsOneConn(t *testing.T) {
-	env := globalTestEnv.Fork(t, common.SetupOpts{})
+	// A small pool, so holding all but one of its connections doesn't fill
+	// the shared Postgres the rest of the suite uses.
+	env := globalTestEnv.Fork(t, common.SetupOpts{
+		DbPoolMaxConns: map[shared.DbType]int32{shared.DbTypeServerConfig: 4},
+	})
 	defer func() {
 		_ = env.ShutdownFn()
 	}()
@@ -108,6 +117,7 @@ func TestHostIdMapColdLookupNeedsOneConn(t *testing.T) {
 
 	cfg, err := m.G().Config().DbConfig(m.Ctx(), shared.DbTypeServerConfig)
 	require.NoError(t, err)
+	require.Equal(t, int32(4), cfg.MaxConns)
 
 	tests := []struct {
 		name   string
