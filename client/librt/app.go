@@ -21,6 +21,10 @@ type App struct {
 	// per-UserContext singleton), so concurrent syncs can't interleave their
 	// page applies -- even across Minders.
 	inboxSyncLocks map[proto.RTAppID]*sync.Mutex
+
+	// Read marks sent after their thread view returned (markLater), from
+	// any of this user's Minders; an inbox sync waits for them first.
+	laterMarks laterMarks
 }
 
 func NewApp(u *libclient.UserContext) *App {

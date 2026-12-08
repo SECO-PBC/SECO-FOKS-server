@@ -134,6 +134,14 @@ func (d *Minder) SyncInboxWithPageSize(
 	if err != nil {
 		return nil, err
 	}
+	// Read-your-writes: a thread the user viewed before this sync marks
+	// itself read only after its view returned (markLater). Let those marks
+	// reach the server first, so the delta carries the moved read pointers
+	// rather than leaving the thread unread until some later sync.
+	err = app.laterMarks.wait(m.Ctx())
+	if err != nil {
+		return nil, err
+	}
 	lk := app.inboxSyncLock(appID)
 	lk.Lock()
 	defer lk.Unlock()

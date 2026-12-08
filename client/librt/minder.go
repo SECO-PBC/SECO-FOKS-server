@@ -1,6 +1,7 @@
 package librt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -71,9 +72,6 @@ type Minder struct {
 	// Sends waiting on a drain to settle their message (awaitOutcome).
 	outcomesMu sync.Mutex
 	outcomes   map[proto.RTMsgID][]*outcomeWaiter
-
-	// laterMarks tracks marks markLater has in flight.
-	laterMarks sync.WaitGroup
 
 	// Always-on instrumentation counters; read via Metrics(). Useful for tests
 	// and debugging (e.g. asserting a read was served entirely from cache).
@@ -2548,9 +2546,20 @@ const laterMarkTimeout = 20 * time.Second
 // drain, as any mark is.
 func (d *Minder) markLater(m MetaContext, chid proto.RTChannelID, seq proto.RTMsgSeq) {
 	local := NewMetaContext(libclient.DetachFromOperation(m.Base()))
-	d.laterMarks.Add(1)
+	app, err := GetApp(d.au)
+	if err != nil {
+		// No App to track the mark on, so no later sync could wait for
+		// it: mark now rather than risk a sync that misses it.
+		local.Warnw("GetThreadView", "stage", "markLater", "err", err)
+		err = d.readThroughChidSplit(local, local, chid, seq, false, false)
+		if err != nil {
+			local.Warnw("GetThreadView", "stage", "markLater", "err", err)
+		}
+		return
+	}
+	done := app.laterMarks.start()
 	go func() {
-		defer d.laterMarks.Done()
+		defer done()
 		send, cancel := local.Base().WithContextTimeout(laterMarkTimeout)
 		defer cancel()
 		err := d.readThroughChidSplit(NewMetaContext(send), local, chid, seq, false, false)
@@ -2563,8 +2572,13 @@ func (d *Minder) markLater(m MetaContext, chid proto.RTChannelID, seq proto.RTMs
 // WaitLaterMarks waits until every mark markLater started has been sent or
 // queued: GetThreadView returns before its head page's read pointer moves, so
 // a caller (a test) that needs to observe the moved pointer waits here first.
+// An inbox sync does this itself.
 func (d *Minder) WaitLaterMarks() {
-	d.laterMarks.Wait()
+	app, err := GetApp(d.au)
+	if err != nil {
+		return
+	}
+	_ = app.laterMarks.wait(context.Background())
 }
 
 // threadMessageToView converts a decrypted ThreadMessage to the app-layer
