@@ -824,6 +824,8 @@ func TestObserveCallSyncQueued(t *testing.T) {
 	require.InDelta(t, 7.0, spanAttr(s, "sync.queued_ms").AsFloat64(), 1e-9)
 	// No delay on ctx, no attribute.
 	u := spanByName(t, h.spans.Ended(), "User.loadUserChain")
-	require.Equal(t, attribute.INVALID, spanAttr(u, "sync.queued_ms").Type())
+	for _, kv := range u.Attributes() {
+		require.NotEqual(t, attribute.Key("sync.queued_ms"), kv.Key)
+	}
 	h.assertPrivate(t)
 }
