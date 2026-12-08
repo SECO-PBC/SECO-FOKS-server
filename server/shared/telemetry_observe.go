@@ -237,13 +237,19 @@ func PushOutboxBacklog(ctx context.Context, g *GlobalContext) (map[string]int64,
 	return counts, oldest, rows.Err()
 }
 
-// registerMerkleCacheObservables reports the merkle read cache's size. A
+// registerMerkleCacheObservables reports the merkle read cache's size and
+// evictions. A
 // process whose cache was never made (one that never read a tree node or
 // leaf by hash) reports nothing.
 func registerMerkleCacheObservables(g *GlobalContext, t *Telemetry) error {
 	mt := t.meter
 	entries, err := mt.Int64ObservableGauge("foks.merkle.node_cache.entries",
 		metric.WithDescription("Merkle tree nodes and leaves held in the in-memory read cache, by kind"))
+	if err != nil {
+		return err
+	}
+	evictions, err := mt.Int64ObservableCounter("foks.merkle.node_cache.evictions",
+		metric.WithDescription("Merkle tree nodes and leaves dropped from the full in-memory read cache to make room, by kind"))
 	if err != nil {
 		return err
 	}
@@ -259,7 +265,10 @@ func registerMerkleCacheObservables(g *GlobalContext, t *Telemetry) error {
 		nodes, leaves := c.Len()
 		o.ObserveInt64(entries, int64(nodes), nodeAttrs)
 		o.ObserveInt64(entries, int64(leaves), leafAttrs)
+		nodeEv, leafEv := c.Evictions()
+		o.ObserveInt64(evictions, nodeEv, nodeAttrs)
+		o.ObserveInt64(evictions, leafEv, leafAttrs)
 		return nil
-	}, entries)
+	}, entries, evictions)
 	return err
 }
