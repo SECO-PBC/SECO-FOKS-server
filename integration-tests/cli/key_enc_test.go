@@ -201,6 +201,8 @@ func TestSignupPassphraseModeNoPassphrase(t *testing.T) {
 		Terminal: &terminalUI,
 	}
 	agent.runCmdWithUIs(t, uis, "--simple-ui", "signup")
+	// Let the new device key sign before anything else does (see newUserWithAgentAtVHost).
+	globalTestEnv.DirectDoubleMerklePokeInTest(t)
 
 	tmp := getActiveUser(t, agent)
 	userA := tmp
@@ -370,6 +372,8 @@ func TestPasssphraseLockAndUnlock(t *testing.T) {
 		Terminal: &terminalUI,
 	}
 	x.runCmdWithUIs(t, uis, "--simple-ui", "signup")
+	// Let the new device key sign before anything else does (see newUserWithAgentAtVHost).
+	globalTestEnv.DirectDoubleMerklePokeInTest(t)
 	stopper := runMerkleActivePoker(t)
 	defer stopper()
 
@@ -482,6 +486,8 @@ func TestDisblePassphraseUseNoise(t *testing.T) {
 		Terminal: &terminalUI,
 	}
 	x.runCmdWithUIs(t, uis, "--simple-ui", "signup")
+	// Let the new device key sign before anything else does (see newUserWithAgentAtVHost).
+	globalTestEnv.DirectDoubleMerklePokeInTest(t)
 	stopper := runMerkleActivePoker(t)
 	defer stopper()
 
@@ -538,6 +544,8 @@ func TestProvisionAfterPassphraseRemoval(t *testing.T) {
 		Terminal: &terminalUI,
 	}
 	x.runCmdWithUIs(t, uis, "--simple-ui", "signup")
+	// Let the new device key sign before anything else does (see newUserWithAgentAtVHost).
+	globalTestEnv.DirectDoubleMerklePokeInTest(t)
 	stopper := runMerkleActivePoker(t)
 	defer stopper()
 

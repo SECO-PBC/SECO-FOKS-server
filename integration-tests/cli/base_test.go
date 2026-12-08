@@ -205,6 +205,7 @@ type agentOpts struct {
 	socketFile               string
 	killNetwork              bool
 	env                      *common.TestEnv
+	hostsProbe               proto.TCPAddr // default host; the test env's probe server if empty
 }
 
 func dnsAliasesToString(d []proto.Hostname) string {
@@ -236,8 +237,12 @@ func newTestAgentWithOpts(t *testing.T, opts agentOpts) *testAgent {
 func (a *testAgent) setFlags(t *testing.T) {
 	opts := a.opts
 	e := a.testEnv()
+	hostsProbe := e.ProbeSrv().ListenerAddr().String()
+	if opts.hostsProbe != "" {
+		hostsProbe = string(opts.hostsProbe)
+	}
 	flags := []string{
-		"--hosts-probe", e.ProbeSrv().ListenerAddr().String(),
+		"--hosts-probe", hostsProbe,
 		"--hosts-beacon", e.BeaconSrv().ListenerAddr().String(),
 		"--probe-root-cas", e.X509Material().ProbeCA.CertFile.String(),
 		"--mock-yubi-seed", a.yubiSeed.String(),

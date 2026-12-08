@@ -49,8 +49,6 @@ func TestRTAdHocTeamSendAndReceive(t *testing.T) {
 	alice.runAgent(t)
 	defer alice.stop(t)
 	newUserWithAgentAtVHost(t, alice, 4)
-	merklePoke(t)
-	merklePoke(t)
 	aliceName := getActiveUser(t, alice).Info.Username.NameUtf8
 
 	// ...and flips her vhost to open viewership, which ad-hoc teams require.
@@ -61,8 +59,6 @@ func TestRTAdHocTeamSendAndReceive(t *testing.T) {
 	bob.runAgent(t)
 	defer bob.stop(t)
 	newUserWithAgentAtVHost(t, bob, 4)
-	merklePoke(t)
-	merklePoke(t)
 	bobName := getActiveUser(t, bob).Info.Username.NameUtf8
 
 	// alice creates the ad-hoc team {alice, bob}. The current user (alice) is
@@ -294,8 +290,6 @@ func TestRTSendAndReadCrossMember(t *testing.T) {
 	defer stopper()
 
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 	xName := getActiveUser(t, x).Info.Username.NameUtf8
 
 	tm := "t-" + strings.ToLower(fsRandomString(t, 8))
@@ -318,8 +312,6 @@ func TestRTSendAndReadCrossMember(t *testing.T) {
 	y.runAgent(t)
 	defer y.stop(t)
 	newUserWithAgentAtVHost(t, y, 0)
-	merklePoke(t)
-	merklePoke(t)
 	yName := getActiveUser(t, y).Info.Username.NameUtf8
 
 	y.runCmd(t, nil, "team", "accept", inviteStr)
@@ -589,8 +581,6 @@ func TestRTUnreadableChannelHiddenFromInbox(t *testing.T) {
 	defer stopper()
 
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	tm := "t-" + strings.ToLower(fsRandomString(t, 8))
 	var teamRes lcl.TeamCreateRes
@@ -608,8 +598,6 @@ func TestRTUnreadableChannelHiddenFromInbox(t *testing.T) {
 		u := newTestAgent(t)
 		u.runAgent(t)
 		newUserWithAgentAtVHost(t, u, 0)
-		merklePoke(t)
-		merklePoke(t)
 		u.runCmd(t, nil, "team", "accept", inviteStr)
 		var inb lcl.TeamInbox
 		x.runCmdToJSON(t, &inb, "team", "inbox", tm)

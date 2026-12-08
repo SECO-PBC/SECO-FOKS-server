@@ -25,6 +25,13 @@ func newUserWithAgentAtVHost(t *testing.T, a *testAgent, i int) {
 	vh := vHost(t, i)
 	signupUi := newMockSignupUI().withDeviceKey().withDeviceName(name).withServer(vh.Addr)
 	a.runCmdWithUIs(t, libclient.UIs{Signup: signupUi}, "--simple-ui", "signup")
+	// The new device key can sign only once the merkle batcher has stamped
+	// its provision_epno, which takes two passes: one queues the signup's
+	// leaves into a tree the builder makes, the next sees them there and
+	// commits. Without both, the caller's next signed write races any
+	// background poker and fails with SigningKeyNotFullyProvisionedError.
+	// Callers need not poke again.
+	globalTestEnv.DirectDoubleMerklePokeInTest(t)
 }
 
 func TestCreateInviteSequence(t *testing.T) {
@@ -35,8 +42,6 @@ func TestCreateInviteSequence(t *testing.T) {
 	stopper := runMerkleActivePoker(t)
 	defer stopper()
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	x.runCmdToJSON(t, &res, "team", "create", "aa.bb")
@@ -73,8 +78,6 @@ func TestCreateInviteSequence(t *testing.T) {
 	y.runAgent(t)
 	defer y.stop(t)
 	newUserWithAgentAtVHost(t, y, 0)
-	merklePoke(t)
-	merklePoke(t)
 	var userY lcl.UserMetadataAndSigchainState
 	y.runCmdToJSON(t, &userY, "user", "load-me")
 
@@ -88,8 +91,6 @@ func TestCreateInviteSequence(t *testing.T) {
 	z.runAgent(t)
 	defer z.stop(t)
 	newUserWithAgentAtVHost(t, z, 1)
-	merklePoke(t)
-	merklePoke(t)
 	z.runCmd(t, nil, "team", "accept", inviteStr)
 
 	var userZ lcl.UserMetadataAndSigchainState
@@ -186,8 +187,6 @@ func TestCreateAdmitLoad(t *testing.T) {
 	defer stopper()
 
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	teamName := "yodos"
@@ -206,8 +205,6 @@ func TestCreateAdmitLoad(t *testing.T) {
 	y.runAgent(t)
 	defer y.stop(t)
 	newUserWithAgentAtVHost(t, y, 0)
-	merklePoke(t)
-	merklePoke(t)
 	y.runCmd(t, nil, "team", "accept", inviteStr)
 
 	var inb lcl.TeamInbox
@@ -228,8 +225,6 @@ func TestCreateAdmitLoad(t *testing.T) {
 	z.runAgent(t)
 	defer z.stop(t)
 	newUserWithAgentAtVHost(t, z, 1)
-	merklePoke(t)
-	merklePoke(t)
 	z.runCmd(t, nil, "team", "accept", inviteStr)
 
 	var zUser lcl.UserMetadataAndSigchainState
@@ -297,8 +292,6 @@ func TestAutoRejectTeamCycleFromMaliciousClient(t *testing.T) {
 	defer alice.stop(t)
 
 	newUserWithAgentAtVHost(t, alice, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	alice.runCmdToJSON(t, &res, "team", "create", "team-t")
@@ -315,8 +308,6 @@ func TestAutoRejectTeamCycleFromMaliciousClient(t *testing.T) {
 	bob.runAgent(t)
 	defer bob.stop(t)
 	newUserWithAgentAtVHost(t, bob, 1)
-	merklePoke(t)
-	merklePoke(t)
 
 	joiner := proto.RationalRange{
 		Low:  proto.Rational{Base: []byte{0x70}},
@@ -384,8 +375,6 @@ func TestAutoRejectTeamCycleFromMaliciousClient(t *testing.T) {
 	charlie.runAgent(t)
 	defer charlie.stop(t)
 	newUserWithAgentAtVHost(t, charlie, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	teamW := createTeamAndFailAccept("team-w", charlie)
 	charlie.runCmd(t, nil, "test", "set-fake-team-index-range", teamW, "70-90")
@@ -413,8 +402,6 @@ func createTeamOpenViewership(
 
 	// VHost "4" is the host we're dedicating to open viewership (as in lib/ tests)
 	newUserWithAgentAtVHost(t, x, 4)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	rs, err := core.RandomBase36String(5)
@@ -444,8 +431,6 @@ func createTeamOpenViewership(
 	defer y.stop(t)
 
 	newUserWithAgentAtVHost(t, y, 4)
-	merklePoke(t)
-	merklePoke(t)
 
 	var yUser lcl.UserMetadataAndSigchainState
 	y.runCmdToJSON(t, &yUser, "user", "load-me")
@@ -475,8 +460,6 @@ func TestTeamRefresh(t *testing.T) {
 	defer x.stop(t)
 
 	newUserWithAgentAtVHost(t, x, 1)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	teamName := "slackers"
@@ -599,8 +582,6 @@ func TestTeamChangeMembershipClosedViewership(t *testing.T) {
 	defer x.stop(t)
 
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	teamName := "giants"
@@ -619,8 +600,6 @@ func TestTeamChangeMembershipClosedViewership(t *testing.T) {
 	y.runAgent(t)
 	defer y.stop(t)
 	newUserWithAgentAtVHost(t, y, 0)
-	merklePoke(t)
-	merklePoke(t)
 	y.runCmd(t, nil, "team", "accept", inviteStr)
 
 	var inb lcl.TeamInbox
@@ -694,7 +673,6 @@ func TestTeamChangeMembershipClosedViewershipTestReload(t *testing.T) {
 	defer stopper()
 
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
 
 	type teamObj struct {
 		name   string
@@ -795,8 +773,6 @@ func TestIssue309SelfInviteDemotion(t *testing.T) {
 	stopper := runMerkleActivePoker(t)
 	defer stopper()
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	teamName := "selfies"

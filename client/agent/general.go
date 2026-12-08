@@ -84,18 +84,28 @@ func (a *AgentConn) GetDefaultServer(
 	prb, err := a.probe(m, def, 0)
 
 	// It's OK if no default host, we'll just return an empty host, this isn't an error condition
-	if _, ok := err.(core.NoDefaultHostError); ok || prb == nil {
+	if _, ok := err.(core.NoDefaultHostError); ok {
 		return res, nil
 	}
+	// Name the host we tried. A probe that never verified the host's zone has
+	// no canonical address -- none at all when it failed outright, which
+	// leaves no probe -- so fall back to the configured address.
+	if prb != nil {
+		res.BigTop.Host = prb.CanonicalAddr()
+	}
+	if res.BigTop.Host.IsZero() {
+		res.BigTop.Host = m.G().Cfg().HostsProbe()
+	}
 
-	srv := prb.CanonicalAddr()
-	res.BigTop.Host = srv
-
-	// Don't return an error here since we want the caller to know which default host we tried.
-	// Send the err as a status field in the RPC reply.
+	// Don't return an error here since we want the caller to know which default host we tried,
+	// and to offer another. Send the err as a status field in the RPC reply. Returning an empty
+	// result instead would read as "no default host" and hide the failure.
 	if err != nil {
 		res.BigTop.Status = core.ErrorToStatus(err)
 		return res, nil
+	}
+	if prb == nil {
+		return res, core.InternalError("probe returned neither a probe nor an error")
 	}
 
 	tmpErr := a.getVHostMgmtHost(mOrig, prb, &res, arg.Timeout.Duration())
