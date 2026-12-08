@@ -822,7 +822,16 @@ func TestLocks(t *testing.T) {
 	lock, err = x.kvm.AcquireLock(x.mc, lcl.KVConfig{}, de.IDPair(), 0)
 	require.NoError(t, err)
 
-	lockOverride, err := y.kvm.AcquireLock(y.mc, lcl.KVConfig{}, de.IDPair(), time.Millisecond)
+	// y may override x's lock once it is at least overrideAfter old. The
+	// server stamps the lock with the DB clock before AcquireLock returns, so
+	// waiting overrideAfter here guarantees the lock is old enough when y
+	// asks. Without the wait the test only passed if the round trips between
+	// the two calls happened to take longer than overrideAfter, which failed
+	// on fast CI runners (foks-proj/go-foks#377).
+	overrideAfter := time.Millisecond
+	time.Sleep(overrideAfter)
+
+	lockOverride, err := y.kvm.AcquireLock(y.mc, lcl.KVConfig{}, de.IDPair(), overrideAfter)
 	require.NoError(t, err)
 
 	err = lockOverride.Release(y.mc)

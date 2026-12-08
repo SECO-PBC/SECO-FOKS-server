@@ -37,57 +37,16 @@ func lockCheckPerms(
 	return nil
 }
 
-func lockAttemptTimeout(
-	m shared.MetaContext,
-	tx pgx.Tx,
-	pid proto.PartyID,
-	lock rem.KVLock,
-	timeout time.Duration,
-) error {
-	var ctime time.Time
-	var lockIDRaw []byte
-	err := tx.QueryRow(
-		m.Ctx(),
-		`SELECT ctime, lock_id FROM locks
-		WHERE short_host_id=$1 AND short_party_id=$2 AND dir_id=$3 AND dirent_id=$4`,
-		int(m.ShortHostID()),
-		pid.Shorten().ExportToDB(),
-		lock.Idp.ParentDirID.ExportToDB(),
-		lock.Idp.DirentID.ExportToDB(),
-	).Scan(&ctime, &lockIDRaw)
-	if err != nil && err == pgx.ErrNoRows {
-		return core.NotFoundError("lock")
-	}
-	if err != nil {
-		return err
-	}
-	var lockID rem.LockID
-	err = lockID.ImportFromDB(lockIDRaw)
-	if err != nil {
-		return err
-	}
-	if time.Since(ctime) < timeout {
-		return core.KVLockAlreadyHeldError{}
-	}
-	tag, err := tx.Exec(
-		m.Ctx(),
-		`DELETE FROM locks 
-		WHERE short_host_id=$1 AND short_party_id=$2 AND dir_id=$3 AND dirent_id=$4 AND lock_id=$5`,
-		int(m.ShortHostID()),
-		pid.Shorten().ExportToDB(),
-		lock.Idp.ParentDirID.ExportToDB(),
-		lock.Idp.DirentID.ExportToDB(),
-		lockID.ExportToDB(),
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return core.UpdateError("locks delete")
-	}
-	return nil
-}
-
+// lockAcquire takes the lock on lock.Idp, or overrides an existing holder whose
+// lock is at least `timeout` old.
+//
+// Lock age is decided entirely in SQL, against the database clock -- the same
+// clock that wrote ctime (NOW()). An earlier version read ctime back and
+// compared it with time.Since() on the app server, which mixed two clocks: any
+// offset between the DB host and the app host (colima VM drift locally; a
+// separate DB host in production) shifted every lock's effective timeout by
+// that offset. Doing it in one statement also makes "check age, then take
+// over" atomic, since ON CONFLICT DO UPDATE locks the conflicting row.
 func lockAcquire(
 	m shared.MetaContext,
 	tx pgx.Tx,
@@ -100,35 +59,31 @@ func lockAcquire(
 	if err != nil {
 		return err
 	}
-	for i := 0; i < 2; i++ {
-		tag, err := tx.Exec(
-			m.Ctx(),
-			`INSERT INTO locks (short_host_id, short_party_id, dir_id, dirent_id, lock_id, ctime)
- 		    VALUES ($1, $2, $3, $4, $5, NOW())
-			ON CONFLICT (short_host_id, short_party_id, dir_id, dirent_id) DO NOTHING`,
-			int(m.ShortHostID()),
-			pid.Shorten().ExportToDB(),
-			lock.Idp.ParentDirID.ExportToDB(),
-			lock.Idp.DirentID.ExportToDB(),
-			lock.LockID.ExportToDB(),
-		)
-		switch {
-		case err == nil && tag.RowsAffected() == 1:
-			return nil
-		case err == nil && tag.RowsAffected() == 0:
-			if i == 0 {
-				err := lockAttemptTimeout(m, tx, pid, lock, timeout)
-				if err != nil {
-					return err
-				}
-			} else {
-				return core.KVLockAlreadyHeldError{}
-			}
-		default:
-			return err
-		}
+	tag, err := tx.Exec(
+		m.Ctx(),
+		`INSERT INTO locks (short_host_id, short_party_id, dir_id, dirent_id, lock_id, ctime)
+		VALUES ($1, $2, $3, $4, $5, NOW())
+		ON CONFLICT (short_host_id, short_party_id, dir_id, dirent_id)
+		DO UPDATE SET lock_id = EXCLUDED.lock_id, ctime = EXCLUDED.ctime
+		WHERE locks.ctime <= EXCLUDED.ctime - $6::BIGINT * INTERVAL '1 millisecond'`,
+		int(m.ShortHostID()),
+		pid.Shorten().ExportToDB(),
+		lock.Idp.ParentDirID.ExportToDB(),
+		lock.Idp.DirentID.ExportToDB(),
+		lock.LockID.ExportToDB(),
+		timeout.Milliseconds(),
+	)
+	if err != nil {
+		return err
 	}
-	return core.InternalError("unreachable")
+	switch tag.RowsAffected() {
+	case 1:
+		return nil
+	case 0:
+		return core.KVLockAlreadyHeldError{}
+	default:
+		return core.UpdateError("locks upsert")
+	}
 }
 
 func lockRelease(
