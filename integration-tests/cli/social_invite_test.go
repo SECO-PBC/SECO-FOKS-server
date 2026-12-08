@@ -43,8 +43,6 @@ func newSocialInviteRun(t *testing.T, team string) *socialInviteRun {
 	x.runAgent(t)
 	t.Cleanup(func() { x.stop(t) })
 	newUserWithAgentAtVHost(t, x, socialInviteVHost)
-	merklePoke(t)
-	merklePoke(t)
 	setVHostViewership(t, x, proto.ViewershipMode_Closed)
 
 	var tres lcl.TeamCreateRes
@@ -72,8 +70,6 @@ func newSocialInviteRun(t *testing.T, team string) *socialInviteRun {
 	require.Equal(t, tres.Id, view.Msgs[0].Team.Team)
 
 	newUserWithAgentAtVHost(t, y, socialInviteVHost)
-	merklePoke(t)
-	merklePoke(t)
 	return &socialInviteRun{alice: x, bob: y, team: team, seed: seed, host: host}
 }
 

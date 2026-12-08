@@ -213,8 +213,6 @@ func TestCrossHostKV(t *testing.T) {
 	x.runAgent(t)
 	defer x.stop(t)
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
-	merklePoke(t)
 
 	teamName := "aa.bb.zz"
 
@@ -235,8 +233,6 @@ func TestCrossHostKV(t *testing.T) {
 	defer z.stop(t)
 
 	newUserWithAgentAtVHost(t, z, 1)
-	merklePoke(t)
-	merklePoke(t)
 	z.runCmd(t, nil, "team", "accept", inviteStr)
 
 	var inb lcl.TeamInbox

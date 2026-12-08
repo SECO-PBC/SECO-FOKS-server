@@ -37,8 +37,6 @@ func TestTeamDelegationFloorCLI(t *testing.T) {
 	// VHost "4" is the host dedicated to open viewership (as in lib/ tests),
 	// which "team add" by username needs.
 	newUserWithAgentAtVHost(t, x, 4)
-	merklePoke(t)
-	merklePoke(t)
 
 	var res lcl.TeamCreateRes
 	rs, err := core.RandomBase36String(5)
@@ -59,8 +57,6 @@ func TestTeamDelegationFloorCLI(t *testing.T) {
 		a := newTestAgent(t)
 		a.runAgent(t)
 		newUserWithAgentAtVHost(t, a, 4)
-		merklePoke(t)
-		merklePoke(t)
 		var u lcl.UserMetadataAndSigchainState
 		a.runCmdToJSON(t, &u, "user", "load-me")
 		fqu, err := u.Fqu.StringErr()

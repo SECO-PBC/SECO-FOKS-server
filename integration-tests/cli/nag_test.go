@@ -21,7 +21,6 @@ func TestDeviceNagAndClear(t *testing.T) {
 	x.runAgent(t)
 	defer x.stop(t)
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
 
 	var nag lcl.UnifiedNagRes
 
@@ -105,7 +104,6 @@ func TestVersionNags(t *testing.T) {
 	require.Equal(t, 0, len(nag.Nags))
 
 	newUserWithAgentAtVHost(t, x, 0)
-	merklePoke(t)
 
 	type assertNagTypeOpts struct {
 		rateLimit bool

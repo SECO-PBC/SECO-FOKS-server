@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/foks-proj/go-foks/client/agent"
@@ -110,10 +111,9 @@ func (s *baseSignupProvisionState) pickServer(m libclient.MetaContext) error {
 	if err != nil {
 		return err
 	}
-	err = core.StatusToError(res.BigTop.Status)
-	if err != nil {
-		return err
-	}
+	// A default host that failed its probe is no reason to stop: the user
+	// can still name another. It is the answer only if they take the default.
+	defErr := core.StatusToError(res.BigTop.Status)
 	def := proto.TCPAddr("n/a")
 	if !res.BigTop.Host.IsZero() {
 		def = res.BigTop.Host
@@ -122,6 +122,9 @@ func (s *baseSignupProvisionState) pickServer(m libclient.MetaContext) error {
 	srv, err := m.G().UIs().Signup.PickServer(m, def, discoverTimeout)
 	if err != nil {
 		return err
+	}
+	if srv == nil && defErr != nil {
+		return fmt.Errorf("default host %s: %w", def, defErr)
 	}
 	regCfg, err := s.gencli.PutServer(m.Ctx(), lcl.PutServerArg{
 		SessionId: s.sessId,
