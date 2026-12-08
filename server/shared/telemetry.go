@@ -110,6 +110,8 @@ type instruments struct {
 
 	clientLatency        metric.Float64Histogram
 	clientLatencyDropped metric.Int64Counter
+
+	merkleCacheRequests metric.Int64Counter
 }
 
 func newInstruments(mt metric.Meter) (*instruments, error) {
@@ -154,6 +156,8 @@ func newInstruments(mt metric.Meter) (*instruments, error) {
 
 		clientLatency:        f64h("seco.client.latency", "ms", "Opt-in client-measured latency, by metric and platform"),
 		clientLatencyDropped: ctr("seco.client.latency.dropped", "Client latency samples refused, by reason"),
+
+		merkleCacheRequests: ctr("foks.merkle.node_cache.requests", "Merkle tree node/leaf reads by hash, by kind and whether the in-memory cache had it"),
 	}
 	return ret, errors.Join(errs...)
 }

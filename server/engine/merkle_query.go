@@ -89,8 +89,10 @@ func (c *MerkleQueryClientConn) MLookup(ctx context.Context, arg rem.MerkleMLook
 		return ret, err
 	}
 	// One span per phase, so a slow lookup shows whether it waited on a DB
-	// connection (pg.acquire), walked the tree (one pg.SELECT per node), or
-	// compressed the paths.
+	// connection (pg.acquire), walked the tree, or compressed the paths.
+	// Tree nodes come from an in-memory cache (shared.MerkleReadCache): only
+	// a miss runs a pg.SELECT, so a warm walk shows few or none. Nodes read
+	// per walk are foks.merkle.node_cache.requests, by result.
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("merkle.keys", len(arg.Keys)))
 	var path *merkle.LookupPathsRes
 	err = m.Step("merkle.lookup_paths", func(m shared.MetaContext) (err error) {

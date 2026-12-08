@@ -47,6 +47,7 @@ var allowedTelemetryKeys = map[attribute.Key]bool{
 	"status":                  true,
 	"result":                  true,
 	"rt.fanout.members":       true,
+	"merkle.cache.kind":       true, // node or leaf (merkle_read_cache.go)
 	// Counts, sizes and waits on the User.sync and merkle paths.
 	"merkle.keys":      true, // keys in one merkle lookup
 	"sync.calls":       true, // calls in one User.sync batch
