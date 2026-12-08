@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
@@ -85,6 +86,10 @@ type GlobalContext struct {
 
 	// A lot of services might need to poll the Merkle Query service. Available here
 	merkleGCli *BackendClient
+
+	// Fork-only: tree nodes and leaves read by hash (merkle_read_cache.go).
+	// Nil until the first tree node or leaf read by hash.
+	merkleReadCache atomic.Pointer[MerkleReadCache]
 
 	// true if we're in testing or not. Testing here means "running integration/lib" tests or something
 	// simiilar.

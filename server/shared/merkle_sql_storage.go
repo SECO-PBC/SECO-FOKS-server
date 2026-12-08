@@ -73,8 +73,11 @@ func (s *SQLStorage) RunRetryTx(
 }
 
 type Reader struct {
-	db     *pgxpool.Conn
+	db     Querier
 	hostID core.HostID
+	// Fork-only (merkle_read_cache.go): node and leaf reads go through
+	// g.MerkleReadCache(). Nil reads the database directly.
+	g *GlobalContext
 }
 
 func NewReader(m MetaContext, hostID core.HostID) (*Reader, error) {
@@ -82,7 +85,7 @@ func NewReader(m MetaContext, hostID core.HostID) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{db: db, hostID: hostID}, nil
+	return &Reader{db: db, hostID: hostID, g: m.G()}, nil
 }
 
 func (s *SQLStorage) RunRead(
@@ -95,7 +98,7 @@ func (s *SQLStorage) RunRead(
 		return err
 	}
 	defer db.Release()
-	return f(m, &Reader{db: db, hostID: s.hostID})
+	return f(m, &Reader{db: db, hostID: s.hostID, g: s.g})
 }
 
 func (t *Tx) InsertRoot(
@@ -560,13 +563,21 @@ func (t *Tx) SelectNode(m merkle.MetaContext, h *merkle.PrefixedHash) (*merkle.N
 	return selectNode(m, t.tx, h)
 }
 func (r *Reader) SelectNode(m merkle.MetaContext, h *merkle.PrefixedHash) (*merkle.Node, error) {
-	return selectNode(m, r.db, h)
+	load := func() (*merkle.Node, error) { return selectNode(m, r.db, h) }
+	if r.g == nil || h == nil || h.Hash == nil {
+		return load()
+	}
+	return r.g.MerkleReadCache().nodes.get(m.Ctx(), r.g.Telemetry(), h.Hash, load)
 }
 func (t *Tx) SelectLeaf(m merkle.MetaContext, h *merkle.PrefixedHash) (*proto.MerkleLeaf, error) {
 	return selectLeaf(m, t.tx, h)
 }
 func (r *Reader) SelectLeaf(m merkle.MetaContext, h *merkle.PrefixedHash) (*proto.MerkleLeaf, error) {
-	return selectLeaf(m, r.db, h)
+	load := func() (*proto.MerkleLeaf, error) { return selectLeaf(m, r.db, h) }
+	if r.g == nil || h == nil || h.Hash == nil {
+		return load()
+	}
+	return r.g.MerkleReadCache().leaves.get(m.Ctx(), r.g.Telemetry(), h.Hash, load)
 }
 
 func selectNode(m merkle.MetaContext, rq Querier, h *merkle.PrefixedHash) (*merkle.Node, error) {

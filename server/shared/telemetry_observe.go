@@ -91,6 +91,10 @@ func registerObservables(g *GlobalContext, t *Telemetry, typ string) error {
 		return err
 	}
 
+	if err := registerMerkleCacheObservables(g, t); err != nil {
+		return err
+	}
+
 	// The integration-test harness ("itest") runs every server type, realtime
 	// included, in one process.
 	if typ == "realtime" || typ == "itest" {
@@ -231,4 +235,31 @@ func PushOutboxBacklog(ctx context.Context, g *GlobalContext) (map[string]int64,
 		}
 	}
 	return counts, oldest, rows.Err()
+}
+
+// registerMerkleCacheObservables reports the merkle read cache's size. A
+// process whose cache was never made (one that never read a tree node or
+// leaf by hash) reports nothing.
+func registerMerkleCacheObservables(g *GlobalContext, t *Telemetry) error {
+	mt := t.meter
+	entries, err := mt.Int64ObservableGauge("foks.merkle.node_cache.entries",
+		metric.WithDescription("Merkle tree nodes and leaves held in the in-memory read cache, by kind"))
+	if err != nil {
+		return err
+	}
+	attrs := func(kind string) metric.ObserveOption {
+		return metric.WithAttributes(attribute.String("merkle.cache.kind", kind))
+	}
+	nodeAttrs, leafAttrs := attrs(merkleCacheKindNode), attrs(merkleCacheKindLeaf)
+	_, err = mt.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		c := g.merkleReadCache.Load()
+		if c == nil {
+			return nil
+		}
+		nodes, leaves := c.Len()
+		o.ObserveInt64(entries, int64(nodes), nodeAttrs)
+		o.ObserveInt64(entries, int64(leaves), leafAttrs)
+		return nil
+	}, entries)
+	return err
 }
