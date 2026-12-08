@@ -37,23 +37,55 @@ func lockCheckPerms(
 	return nil
 }
 
-// lockAcquire takes the lock on lock.Idp, or overrides an existing holder whose
-// lock is at least `timeout` old.
+// maxLockOverrideAfter caps how old a held lock must be before a client may
+// take it over. Clients send 60s by default.
+const maxLockOverrideAfter = 7 * 24 * time.Hour
+
+// lockOverrideAfter is how old a held lock must be before another caller may
+// take it over. Outside its zero value, only newLockOverrideAfter makes one, so
+// it is always in [0, maxLockOverrideAfter]. The wire value is an unsigned
+// millisecond count; converting a large one straight to time.Duration
+// overflowed to a negative duration, which made every held lock count as
+// expired.
+type lockOverrideAfter struct {
+	ms int64
+}
+
+func newLockOverrideAfter(d proto.DurationMilli) (lockOverrideAfter, error) {
+	if d > proto.DurationMilli(maxLockOverrideAfter/time.Millisecond) {
+		return lockOverrideAfter{}, core.BadArgsError("lock timeout too large")
+	}
+	return lockOverrideAfter{ms: int64(d)}, nil
+}
+
+// lockAcquire takes the lock on lock.Idp, or takes over an existing holder's
+// lock if it is at least `after` old.
 //
-// Lock age is decided entirely in SQL, against the database clock -- the same
-// clock that wrote ctime (NOW()). An earlier version read ctime back and
+// Lock age is decided entirely in SQL, against the database clock, which is
+// also the clock that writes ctime. An earlier version read ctime back and
 // compared it with time.Since() on the app server, which mixed two clocks: any
-// offset between the DB host and the app host (colima VM drift locally; a
+// offset between the DB host and the app host (colima VM drift locally, or a
 // separate DB host in production) shifted every lock's effective timeout by
 // that offset. Doing it in one statement also makes "check age, then take
-// over" atomic, since ON CONFLICT DO UPDATE locks the conflicting row.
+// over" atomic: ON CONFLICT DO UPDATE locks the conflicting row, and a
+// concurrent caller re-checks the WHERE against the winner's new ctime, so it
+// gets KVLockAlreadyHeldError.
+//
+// ctime is statement_timestamp(), not NOW(). NOW() is the transaction start,
+// so time spent in lockCheckPerms would count against the new holder. The
+// stored ctime (EXCLUDED.ctime) and the value the age check subtracts from are
+// the same expression, and statement_timestamp() is fixed for the whole
+// statement, so they are equal. (clock_timestamp() would not be: it changes
+// during the statement.) Time the statement spends waiting on a conflicting
+// row lock still counts against the new holder; that wait is bounded by the
+// other transaction.
 func lockAcquire(
 	m shared.MetaContext,
 	tx pgx.Tx,
 	pid proto.PartyID,
 	role proto.Role,
 	lock rem.KVLock,
-	timeout time.Duration,
+	after lockOverrideAfter,
 ) error {
 	err := lockCheckPerms(m, tx, pid, role, lock)
 	if err != nil {
@@ -62,7 +94,7 @@ func lockAcquire(
 	tag, err := tx.Exec(
 		m.Ctx(),
 		`INSERT INTO locks (short_host_id, short_party_id, dir_id, dirent_id, lock_id, ctime)
-		VALUES ($1, $2, $3, $4, $5, NOW())
+		VALUES ($1, $2, $3, $4, $5, statement_timestamp())
 		ON CONFLICT (short_host_id, short_party_id, dir_id, dirent_id)
 		DO UPDATE SET lock_id = EXCLUDED.lock_id, ctime = EXCLUDED.ctime
 		WHERE locks.ctime <= EXCLUDED.ctime - $6::BIGINT * INTERVAL '1 millisecond'`,
@@ -71,7 +103,7 @@ func lockAcquire(
 		lock.Idp.ParentDirID.ExportToDB(),
 		lock.Idp.DirentID.ExportToDB(),
 		lock.LockID.ExportToDB(),
-		timeout.Milliseconds(),
+		after.ms,
 	)
 	if err != nil {
 		return err
