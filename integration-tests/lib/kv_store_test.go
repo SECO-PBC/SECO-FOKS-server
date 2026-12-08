@@ -6,7 +6,9 @@ package lib
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -822,7 +824,17 @@ func TestLocks(t *testing.T) {
 	lock, err = x.kvm.AcquireLock(x.mc, lcl.KVConfig{}, de.IDPair(), 0)
 	require.NoError(t, err)
 
-	lockOverride, err := y.kvm.AcquireLock(y.mc, lcl.KVConfig{}, de.IDPair(), time.Millisecond)
+	// y may override x's lock once it is at least overrideAfter old, measured
+	// on the DB clock. The server stamps the lock before AcquireLock returns,
+	// so after this wait the lock is old enough when y asks, as long as the
+	// DB clock has not been stepped back by more than the margin in between
+	// (the 10x margin costs 9ms). Without any wait the test only passed if
+	// the round trips between the two calls took longer than overrideAfter,
+	// which they did not on fast CI runners (foks-proj/go-foks#377).
+	overrideAfter := time.Millisecond
+	time.Sleep(10 * overrideAfter)
+
+	lockOverride, err := y.kvm.AcquireLock(y.mc, lcl.KVConfig{}, de.IDPair(), overrideAfter)
 	require.NoError(t, err)
 
 	err = lockOverride.Release(y.mc)
@@ -830,6 +842,75 @@ func TestLocks(t *testing.T) {
 
 	err = lock.Release(x.mc)
 	require.Error(t, err)
+	require.Equal(t, core.KVLockTimeoutError{}, err)
+
+	// A timeout too large for the server to hold as a time.Duration is
+	// refused. It used to overflow to a negative duration, which let the
+	// caller take over any held lock at once.
+	lock, err = x.kvm.AcquireLock(x.mc, lcl.KVConfig{}, de.IDPair(), 0)
+	require.NoError(t, err)
+	_, err = y.kvm.AcquireLock(y.mc, lcl.KVConfig{}, de.IDPair(), time.Duration(math.MaxInt64))
+	require.Equal(t, core.BadArgsError("lock timeout too large"), err)
+	err = lock.Release(x.mc)
+	require.NoError(t, err)
+}
+
+// TestLocksConcurrentOverride checks that when two callers try to take over
+// the same expired lock at once, exactly one wins and the other is told the
+// lock is held. The age check and the takeover are one SQL statement, so the
+// loser re-checks against the winner's fresh lock.
+func TestLocksConcurrentOverride(t *testing.T) {
+	mdt := setupMultiDeviceTest(t, 3, libclient.CacheSettings{UseMem: true, UseDisk: true})
+	x := mdt.dev[0]
+
+	x.mkdir(t, "/a")
+	_, de := x.echoReturnDirent(t, "file contents", "/a/b")
+
+	held, err := x.kvm.AcquireLock(x.mc, lcl.KVConfig{}, de.IDPair(), 0)
+	require.NoError(t, err)
+
+	// overrideAfter must be long enough that the two takeovers, started
+	// together, reach the server within it of each other; otherwise the
+	// second would find the winner's lock already expired and take it too.
+	overrideAfter := 500 * time.Millisecond
+	time.Sleep(overrideAfter + 100*time.Millisecond)
+
+	type result struct {
+		lock *libkv.Lock
+		err  error
+	}
+	contenders := mdt.dev[1:]
+	results := make([]result, len(contenders))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, d := range contenders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			l, err := d.kvm.AcquireLock(d.mc, lcl.KVConfig{}, de.IDPair(), overrideAfter)
+			results[i] = result{lock: l, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var winners, losers int
+	for i, r := range results {
+		switch {
+		case r.err == nil:
+			winners++
+			require.NoError(t, r.lock.Release(contenders[i].mc))
+		case r.err == core.KVLockAlreadyHeldError{}:
+			losers++
+		default:
+			require.NoError(t, r.err)
+		}
+	}
+	require.Equal(t, 1, winners)
+	require.Equal(t, 1, losers)
+
+	err = held.Release(x.mc)
 	require.Equal(t, core.KVLockTimeoutError{}, err)
 }
 

@@ -425,11 +425,15 @@ func (c *ClientConn) KvLockAcquire(
 	ctx context.Context,
 	arg rem.KvLockAcquireArg,
 ) error {
+	after, err := newLockOverrideAfter(arg.Timeout)
+	if err != nil {
+		return err
+	}
 	return c.auth(ctx, arg.Auth,
 		func(m shared.MetaContext, db *pgxpool.Conn, pid proto.PartyID, role proto.Role) error {
 			return shared.RetryTx(m, db, "kvLockAcquire",
 				func(m shared.MetaContext, tx pgx.Tx) error {
-					return lockAcquire(m, tx, pid, role, arg.Lock, arg.Timeout.Duration())
+					return lockAcquire(m, tx, pid, role, arg.Lock, after)
 				})
 		})
 }
