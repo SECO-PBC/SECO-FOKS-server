@@ -8,6 +8,7 @@ import (
 	"context"
 	"flag"
 	"sort"
+	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	proto "github.com/foks-proj/go-foks/proto/lib"
@@ -34,12 +35,31 @@ type MerkleBatcherServer struct {
 	// of wedging on its now-behind in-memory batch counter. Production code
 	// never sets this.
 	testPostCommitHook func() error
+
+	// testPreMerkleRPCHook, when set, runs in checkTreeForHostchainUpdates
+	// once it has found processing hostchain links, just before it fetches
+	// the merkle client and calls the merkle server (dialing it on a cold
+	// client). Tests use it to fill the server-config pool at exactly that
+	// point. It must be set before the server starts. Production code never
+	// sets this.
+	testPreMerkleRPCHook func(ctx context.Context)
 }
 
 // SetTestPostCommitHook arms testPostCommitHook; see its comment. Tests only.
 func (s *MerkleBatcherServer) SetTestPostCommitHook(f func() error) {
 	s.testPostCommitHook = f
 }
+
+// SetTestPreMerkleRPCHook arms testPreMerkleRPCHook; see its comment. Tests
+// only, before the server starts.
+func (s *MerkleBatcherServer) SetTestPreMerkleRPCHook(f func(ctx context.Context)) {
+	s.testPreMerkleRPCHook = f
+}
+
+// merkleRootTimeout bounds checkTreeForHostchainUpdates' call to the merkle
+// server, dial included, so a hung merkle_query or handshake fails this step
+// well inside the poll's own deadline instead of using all of it.
+const merkleRootTimeout = 20 * time.Second
 
 func NewMerkleBatcherServer() *MerkleBatcherServer {
 	ret := &MerkleBatcherServer{
@@ -509,36 +529,35 @@ func (s *MerkleBatcherServer) poll(m shared.MetaContext) (*proto.MerkleBatch, er
 	return &batch, nil
 }
 
+// checkTreeForHostchainUpdates marks the hostchain links the merkle tree has
+// absorbed as committed. It holds no server-config connection across the
+// merkle RPC: dialing the merkle server resolves SNI through the HostIDMap,
+// which needs a server-config connection of its own. Holding one here while
+// the dial waits for another could take the pool's last connection, and the
+// handshake would then wait on this poll forever.
 func (s *MerkleBatcherServer) checkTreeForHostchainUpdates(
 	m shared.MetaContext,
 ) error {
-
-	db, err := m.Db(shared.DbTypeServerConfig)
-	if err != nil {
-		return err
-	}
-	defer db.Release()
-
-	var cnt int
-	err = db.QueryRow(m.Ctx(),
-		`SELECT COUNT(*)
-  		 FROM hostchain_links
-		 WHERE short_host_id=$1
-		 AND merkle_state=$2`,
-		m.ShortHostID().ExportToDB(),
-		string(shared.MerkleWorkStateProcessing),
-	).Scan(&cnt)
+	cnt, err := s.countProcessingHostchainLinks(m)
 	if err != nil {
 		return err
 	}
 	if cnt == 0 {
 		return nil
 	}
+	if s.testPreMerkleRPCHook != nil {
+		s.testPreMerkleRPCHook(m.Ctx())
+	}
+	// MerkleCli caches one client for the whole process, built from the
+	// first caller's context, and does not dial; the call below does. So
+	// the bound goes on the call, not on m.
 	cli, err := m.MerkleCli()
 	if err != nil {
 		return err
 	}
-	root, err := cli.GetCurrentRoot(m.Ctx(), m.HostID().IDp())
+	rctx, cancel := context.WithTimeout(m.Ctx(), merkleRootTimeout)
+	defer cancel()
+	root, err := cli.GetCurrentRoot(rctx, m.HostID().IDp())
 	if err != nil {
 		return err
 	}
@@ -549,8 +568,47 @@ func (s *MerkleBatcherServer) checkTreeForHostchainUpdates(
 	if v != proto.MerkleRootVersion_V1 {
 		return core.VersionNotSupportedError("merkle root version from future")
 	}
-	v1 := root.V1()
-	seqno := v1.Hostchain.Seqno
+	seqno := root.V1().Hostchain.Seqno
+	n, err := s.commitHostchainLinksThrough(m, seqno)
+	if err != nil {
+		return err
+	}
+	m.Debugw("checkTreeForHostchainUpdates", "shortHostID", m.ShortHostID(), "nLinksUpdated", n, "seqno", seqno)
+	return nil
+}
+
+func (s *MerkleBatcherServer) countProcessingHostchainLinks(m shared.MetaContext) (int, error) {
+	db, err := m.Db(shared.DbTypeServerConfig)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Release()
+	var cnt int
+	err = db.QueryRow(m.Ctx(),
+		`SELECT COUNT(*)
+		 FROM hostchain_links
+		 WHERE short_host_id=$1
+		 AND merkle_state=$2`,
+		m.ShortHostID().ExportToDB(),
+		string(shared.MerkleWorkStateProcessing),
+	).Scan(&cnt)
+	return cnt, err
+}
+
+// commitHostchainLinksThrough marks processing links up to seqno committed. It
+// shares no connection or transaction with countProcessingHostchainLinks (the
+// original shared a connection but no transaction either): the UPDATE is
+// guarded by merkle_state and seqno, so a link that arrived after the count is
+// committed only if the tree's root already covers it.
+func (s *MerkleBatcherServer) commitHostchainLinksThrough(
+	m shared.MetaContext,
+	seqno proto.Seqno,
+) (int64, error) {
+	db, err := m.Db(shared.DbTypeServerConfig)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Release()
 	tag, err := db.Exec(m.Ctx(),
 		`UPDATE hostchain_links
 		 SET merkle_state=$1
@@ -563,12 +621,9 @@ func (s *MerkleBatcherServer) checkTreeForHostchainUpdates(
 		int(seqno),
 	)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	n := tag.RowsAffected()
-	m.Debugw("checkTreeForHostchainUpdates", "shortHostID", m.ShortHostID(), "nLinksUpdated", n, "seqno", seqno)
-
-	return nil
+	return tag.RowsAffected(), nil
 }
 
 func (s *MerkleBatcherServer) checkTreeForLeafUpdates(m shared.MetaContext) (err error) {
@@ -881,6 +936,9 @@ func (s *MerkleBatcherServer) pollReadyHosts(m shared.MetaContext) ([]core.Short
 		return nil, err
 	}
 	err = scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
 
 	var ret []core.ShortHostID
 	for k := range set {

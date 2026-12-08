@@ -223,6 +223,10 @@ func (t *TestEnv) Setup(opts SetupOpts) error {
 		return core.InternalError("hostname not set")
 	}
 
+	if opts.MerkleBatcherPreRPCHook != nil {
+		t.merkleBatcherSrv.SetTestPreMerkleRPCHook(opts.MerkleBatcherPreRPCHook)
+	}
+
 	var smr *ServerMainRes
 	servers := t.AllServers()
 
