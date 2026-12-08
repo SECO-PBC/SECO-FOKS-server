@@ -902,6 +902,10 @@ type SetupOpts struct {
 	// (TestEnv.Fork only), so a test can fill a pool without filling the
 	// shared Postgres. Every type must be one the env configures in Db.
 	DbPoolMaxConns map[shared.DbType]int32
+	// MerkleBatcherPreRPCHook arms the merkle batcher's
+	// testPreMerkleRPCHook before the env's servers start, so it sees the
+	// batcher's first polls.
+	MerkleBatcherPreRPCHook func(ctx context.Context)
 }
 
 func (s *SetupOpts) initHostname() error {

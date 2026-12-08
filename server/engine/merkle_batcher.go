@@ -8,6 +8,7 @@ import (
 	"context"
 	"flag"
 	"sort"
+	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	proto "github.com/foks-proj/go-foks/proto/lib"
@@ -34,12 +35,31 @@ type MerkleBatcherServer struct {
 	// of wedging on its now-behind in-memory batch counter. Production code
 	// never sets this.
 	testPostCommitHook func() error
+
+	// testPreMerkleRPCHook, when set, runs in checkTreeForHostchainUpdates
+	// once it has found processing hostchain links, just before it fetches
+	// the merkle client and calls the merkle server (dialing it on a cold
+	// client). Tests use it to fill the server-config pool at exactly that
+	// point. It must be set before the server starts. Production code never
+	// sets this.
+	testPreMerkleRPCHook func(ctx context.Context)
 }
 
 // SetTestPostCommitHook arms testPostCommitHook; see its comment. Tests only.
 func (s *MerkleBatcherServer) SetTestPostCommitHook(f func() error) {
 	s.testPostCommitHook = f
 }
+
+// SetTestPreMerkleRPCHook arms testPreMerkleRPCHook; see its comment. Tests
+// only, before the server starts.
+func (s *MerkleBatcherServer) SetTestPreMerkleRPCHook(f func(ctx context.Context)) {
+	s.testPreMerkleRPCHook = f
+}
+
+// merkleRootTimeout bounds checkTreeForHostchainUpdates' call to the merkle
+// server, dial included, so a hung merkle_query or handshake fails this step
+// well inside the poll's own deadline instead of using all of it.
+const merkleRootTimeout = 20 * time.Second
 
 func NewMerkleBatcherServer() *MerkleBatcherServer {
 	ret := &MerkleBatcherServer{
@@ -525,11 +545,19 @@ func (s *MerkleBatcherServer) checkTreeForHostchainUpdates(
 	if cnt == 0 {
 		return nil
 	}
+	if s.testPreMerkleRPCHook != nil {
+		s.testPreMerkleRPCHook(m.Ctx())
+	}
+	// MerkleCli caches one client for the whole process, built from the
+	// first caller's context, and does not dial; the call below does. So
+	// the bound goes on the call, not on m.
 	cli, err := m.MerkleCli()
 	if err != nil {
 		return err
 	}
-	root, err := cli.GetCurrentRoot(m.Ctx(), m.HostID().IDp())
+	rctx, cancel := context.WithTimeout(m.Ctx(), merkleRootTimeout)
+	defer cancel()
+	root, err := cli.GetCurrentRoot(rctx, m.HostID().IDp())
 	if err != nil {
 		return err
 	}
@@ -908,6 +936,9 @@ func (s *MerkleBatcherServer) pollReadyHosts(m shared.MetaContext) ([]core.Short
 		return nil, err
 	}
 	err = scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
 
 	var ret []core.ShortHostID
 	for k := range set {
