@@ -12,6 +12,8 @@ import (
 	"github.com/foks-proj/go-foks/proto/rem"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type ChainLoader struct {
@@ -116,12 +118,25 @@ func (c *ChainLoader) LoadMerkle(
 		Signed: true,
 	}
 
+	// Outside the span: on first use or after a disconnect this dials and
+	// handshakes, which isn't the lookup.
 	cli, err := m.G().MerkleCli(m.Ctx())
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := cli.MLookup(m.Ctx(), marg)
+	// merkle.mlookup is the round trip to the merkle_query service. Its own
+	// MerkleQuery.mLookup span is in a separate trace there (the wire carries
+	// no trace context), so the difference between the two is time spent
+	// queued on the shared backend connection, in transit, and encoding and
+	// decoding the paths.
+	var res proto.MerklePathsCompressed
+	err = m.Step("merkle.mlookup", func(m MetaContext) error {
+		trace.SpanFromContext(m.Ctx()).SetAttributes(attribute.Int("merkle.keys", len(keys)))
+		var err error
+		res, err = cli.MLookup(m.Ctx(), marg)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

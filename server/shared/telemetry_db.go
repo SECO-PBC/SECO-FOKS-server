@@ -153,19 +153,52 @@ func pgErrClass(err error) string {
 	}
 }
 
+// pgAcquireSpanMin is the shortest acquire that gets a pg.acquire span.
+// Taking an idle connection takes microseconds and happens in nearly every
+// RPC; a span for each would add one to nearly every trace and show
+// nothing. Waiting on a full pool, or dialing a new connection, takes
+// longer. foks.db.pool.acquire.duration records every acquire either way.
+const pgAcquireSpanMin = time.Millisecond
+
+type pgAcquireState struct {
+	start  time.Time
+	parent context.Context
+}
+
 func (p *pgTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	if pgTelemetryOff(ctx) {
 		return ctx
 	}
-	return context.WithValue(ctx, pgAcquireKey{}, time.Now())
+	return context.WithValue(ctx, pgAcquireKey{}, &pgAcquireState{start: time.Now(), parent: ctx})
 }
 
-func (p *pgTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
-	start, ok := ctx.Value(pgAcquireKey{}).(time.Time)
+// TraceAcquireEnd records the wait, and under a sampled parent, if it took
+// at least pgAcquireSpanMin, a pg.acquire span backdated to its start. A
+// trace then shows a handler stalled on a full pool as a span rather than
+// as a gap between queries. The span is made afterwards because only then
+// is the wait known; pgx records nothing of ours during an acquire, so
+// nothing needs to nest under it.
+func (p *pgTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	st, ok := ctx.Value(pgAcquireKey{}).(*pgAcquireState)
 	if !ok {
 		return
 	}
-	p.t.inst.dbAcquireDuration.Record(ctx, ms(time.Since(start)), p.accOpt)
+	end := time.Now()
+	wait := end.Sub(st.start)
+	p.t.inst.dbAcquireDuration.Record(ctx, ms(wait), p.accOpt)
+	if wait < pgAcquireSpanMin && data.Err == nil {
+		return
+	}
+	_, span := p.t.childSpan(st.parent, "pg.acquire",
+		trace.WithTimestamp(st.start),
+		trace.WithAttributes(p.dbType,
+			attribute.String("resource.name", "pg.acquire "+p.dbType.Value.AsString())),
+	)
+	if data.Err != nil {
+		// No error status: the RPC span carries the failure (see Step).
+		span.SetAttributes(attribute.String("db.response.status_code", pgErrClass(data.Err)))
+	}
+	span.End(trace.WithTimestamp(end))
 }
 
 // childSpan starts a span only under a recording parent (an RPC span or one

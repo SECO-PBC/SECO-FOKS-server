@@ -439,66 +439,44 @@ func (l *TeamLoader) Run(m MetaContext) error {
 		return err
 	}
 
-	err = l.init(m)
-	if err != nil {
-		return err
+	// Each step that does I/O is its own span (team_loader.<step>), so a
+	// trace shows which one a slow load spent its time in, including the
+	// merkle RPC, which has no query spans of its own to show it. Steps
+	// that do none (argument checks, loads the caller didn't ask for) run
+	// without one.
+	steps := []struct {
+		name   StepName
+		f      func(m MetaContext) error
+		traced bool
+	}{
+		{"team_loader.init", l.init, true},
+		{"team_loader.check_args", l.checkArgs, false},
+		{"team_loader.check_perms", l.checkPerms, true},
+		{"team_loader.load_name", l.loadName, true},
+		{"team_loader.load_tree_locations", func(m MetaContext) (err error) {
+			l.Locs, l.Res.Locations, err = l.cl.LoadTreeLocations(m)
+			return err
+		}, true},
+		{"team_loader.load_chain", func(m MetaContext) (err error) {
+			l.Res.Links, err = l.cl.LoadChain(m)
+			return err
+		}, true},
+		{"team_loader.load_committed_data", l.loadCommittedData, true},
+		{"team_loader.load_key_boxes", l.loadKeyBoxes, true},
+		{"team_loader.load_merkle", l.loadMerkle, true},
+		{"team_loader.load_removal_key", l.loadRemovalKey, l.Arg.LoadRemovalKey},
+		{"team_loader.load_remote_view_tokens", l.loadRemoteViewTokens, l.Arg.LoadRemoteViewTokens},
+		{"team_loader.load_hepks", l.loadHEPKs, true},
 	}
-
-	err = l.checkArgs(m)
-	if err != nil {
-		return err
+	for _, s := range steps {
+		run := s.f
+		if s.traced {
+			run = func(m MetaContext) error { return m.Step(s.name, s.f) }
+		}
+		if err := run(m); err != nil {
+			return err
+		}
 	}
-
-	err = l.checkPerms(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadName(m)
-	if err != nil {
-		return err
-	}
-
-	l.Locs, l.Res.Locations, err = l.cl.LoadTreeLocations(m)
-	if err != nil {
-		return err
-	}
-
-	l.Res.Links, err = l.cl.LoadChain(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadCommittedData(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadKeyBoxes(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadMerkle(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadRemovalKey(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadRemoteViewTokens(m)
-	if err != nil {
-		return err
-	}
-
-	err = l.loadHEPKs(m)
-	if err != nil {
-		return err
-	}
-
 	return nil
 }
 
@@ -696,7 +674,11 @@ func withTeamAndTok(
 	}
 	defer db.Release()
 
-	perms, err := checkTeamVOBearerTokenForTeam(m, db, tok, t)
+	var perms *rem.TeamVOBearerTokenReqAndRole
+	err = m.Step("team.check_token", func(m MetaContext) (err error) {
+		perms, err = checkTeamVOBearerTokenForTeam(m, db, tok, t)
+		return err
+	})
 	if err != nil {
 		return err
 	}

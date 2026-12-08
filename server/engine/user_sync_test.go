@@ -5,13 +5,19 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/foks-proj/go-foks/proto/rem"
+	"github.com/foks-proj/go-foks/server/shared"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func syncListReply(n int) rem.SyncReply {
@@ -108,4 +114,61 @@ func TestSyncBatchCancelled(t *testing.T) {
 		}
 	}
 	require.Positive(t, notOK)
+}
+
+// TestSyncBatchTelemetry: the batch span gets its call count, answer size
+// and too-big count.
+func TestSyncBatchTelemetry(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tr := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)).Tracer("test")
+	small, big := syncListReply(1), syncListReply(50)
+	smallSz := syncResultSize(t, rem.NewSyncResultWithTrue(small))
+	bigSz := syncResultSize(t, rem.NewSyncResultWithTrue(big))
+
+	ctx, batch := tr.Start(context.Background(), "User.sync")
+	runSyncBatch(ctx, 2, smallSz+bigSz-1, func(_ context.Context, i int) (rem.SyncReply, error) {
+		return []rem.SyncReply{small, big}[i], nil
+	})
+	batch.End()
+
+	spans := rec.Ended()
+	require.Len(t, spans, 1)
+	attrs := map[attribute.Key]attribute.Value{}
+	for _, kv := range spans[0].Attributes() {
+		attrs[kv.Key] = kv.Value
+	}
+	require.Equal(t, int64(2), attrs["sync.calls"].AsInt64())
+	require.Equal(t, int64(1), attrs["sync.too_big"].AsInt64())
+	// Whichever of the two finished first was kept.
+	require.Contains(t, []int64{int64(smallSz), int64(bigSz)}, attrs["sync.reply_bytes"].AsInt64())
+}
+
+// TestSyncBatchQueued: each call's context carries how long after the batch
+// began it started, which ObserveCall puts on its span. A call past the
+// first syncParallelism waits for a slot, and says so.
+func TestSyncBatchQueued(t *testing.T) {
+	const hold = 30 * time.Millisecond
+	n := syncParallelism + 1
+	release := make(chan struct{})
+	var arm sync.Once
+	queued := make([]time.Duration, n)
+	marked := make([]bool, n)
+	runSyncBatch(context.Background(), n, rem.MaxSyncReplyBytes, func(ctx context.Context, i int) (rem.SyncReply, error) {
+		queued[i], marked[i] = shared.SyncQueued(ctx)
+		if i < syncParallelism {
+			// Armed after the batch began, so the late call's delay is
+			// at least hold.
+			arm.Do(func() { time.AfterFunc(hold, func() { close(release) }) })
+			<-release
+		}
+		return syncListReply(1), nil
+	})
+	for i, d := range queued {
+		require.True(t, marked[i])
+		if i == syncParallelism {
+			require.GreaterOrEqual(t, d, hold)
+		} else {
+			require.Less(t, d, hold)
+		}
+	}
 }

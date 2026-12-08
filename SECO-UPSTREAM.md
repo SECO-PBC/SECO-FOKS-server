@@ -128,6 +128,17 @@ the 14 `RegisterProtocols` methods: `*rpc.Server` became
 Their bodies are upstream's. Once
 they have run on staging, decide whether to offer them upstream as one
 vendor-neutral OTLP PR, sliced off `upstream/main`.
+Fork PR [#120](https://github.com/SECO-PBC/SECO-FOKS-server/pull/120)
+(`perf/trace-sync-internals`, 2026-12-07) adds stage spans for diagnosing
+`User.sync`: `pg.acquire` (waits of 1 ms or more), `Telemetry.Step` with
+`StepName`, and `merkle.mlookup` / `merkle.lookup_paths` /
+`merkle.compress`. It also edits upstream-shaped code that a merge from
+upstream will touch. `TeamLoader.Run` runs its steps from a
+table instead of a chain of `if err` blocks. `withTeamAndTok` wraps its token
+check in a step. `ChainLoader.LoadMerkle` and `MerkleQueryClientConn.MLookup`
+wrap their calls in steps. `ObserveCall` reads `sync.queued_ms` from the
+context. `lib/` is unchanged. These go with the OTLP PR if it is ever
+offered.
 
 ## Declined — considered, rejected, stays rejected
 

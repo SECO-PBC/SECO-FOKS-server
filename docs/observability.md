@@ -121,6 +121,26 @@ Override names are checked only for shape (`Protocol.method`) and range. A missp
   `TxName` values become the `db.tx.name` label, so they must be fixed strings.
 - **Expected answers are not span errors.** `KV_NOENT_ERROR` (kvGet: no such key) and `KV_STALE_CACHE_ERROR` (kvCacheCheck: cache is stale) answer the request rather than report a failure. Their spans carry `error.code` but no error status (`expectedRPCErrors` in `server/shared/rpc_instrument.go`). Before this they were ~50k error spans an hour, which Datadog's default `status:error` retention filter indexed in full. The `foks.rpc.server.*` metrics still count them as `outcome:error`, so filter by `error.code` when you want real failures.
 - **Query spans only exist under a sampled parent.** Background loops record query metrics but produce no orphan spans.
+- **`pg.acquire`** is a wait for a pooled connection (`db.type`) of at least 1 ms, or one that failed (`db.response.status_code`), under a sampled parent. A handler stalled on a full pool, or dialing a new connection, shows as this span, not as a gap between queries. Quick acquires of an idle connection, nearly all of them, get no span. `foks.db.pool.acquire.duration` records every acquire either way.
+- **Step spans** (`Telemetry.Step`, `MetaContext.Step`) time the stages of a handler between its queries. Their names are `StepName` constants. A failed step carries `error.code` but no error status: the RPC span has that, and every error span is indexed. The same goes for a failed `pg.acquire`.
+  ```
+  TeamLoader.loadTeamChain                  (also inside User.sync, with sync.queued_ms)
+    team_loader.init                        pg.acquire if the users pool made it wait
+    team_loader.check_perms … load_key_boxes  one span per step, each with its queries
+    team_loader.load_merkle
+      merkle.mlookup  merkle.keys=N         the round trip to merkle_query
+    team_loader.load_removal_key            only when requested; so is …
+    team_loader.load_remote_view_tokens
+    team_loader.load_hepks
+  TeamLoader.loadTeamMembershipChain
+    team.check_token
+    merkle.mlookup                          (user and generic chains too)
+  ```
+  The argument check, and loads the caller didn't ask for, run without a span.
+  On `merkle_query`, `MerkleQuery.mLookup` (with `merkle.keys`) contains `merkle.lookup_paths` (`pg.acquire` if it waited, then one `pg.SELECT` per tree node) and `merkle.compress`.
+  The services' traces are not linked, so compare them in aggregate. `merkle.mlookup` (on `foks-user`, and on `foks-reg`, which serves team loads too) minus `MerkleQuery.mLookup` on `foks-merkle_query` is the time queued on the caller's one shared backend connection, in transit, and encoding and decoding. Getting that connection (a dial and handshake on first use or after a disconnect) is outside the span.
+- **`User.sync`** carries `sync.calls`, `sync.reply_bytes` (encoded answers kept) and `sync.too_big` (calls answered `TooBigError`). Each batched call that reaches its method's span carries `sync.queued_ms`: how long after the batch began it started. For the first 8 calls that is near zero (goroutine start-up); later calls wait for a slot to free up, in order. A call that started late can then be told from one that ran slowly. Entries the batch never started (it was cancelled, or its reply budget was spent) get no span; nor does a call of unknown type, which starts but fails before reaching one.
+- **Span volume.** A sampled team load has about 11 step spans on top of its queries, so a sampled `User.sync` of 40 teams carries several hundred. Where `User.sync` is sampled above the default (staging has it at 1.0 since 2026-11-30), check APM ingest after deploying, and lower its rate once the investigation is done.
 
 ## Diagnosing the realtime send path
 
