@@ -42,8 +42,18 @@ func (l *TeamLoader) init(m MetaContext) error {
 }
 
 func (t *TeamLoader) cleanup(m MetaContext) {
+	t.releaseDB()
+}
+
+// releaseDB gives the foks_users connection back to the pool once the last
+// step that reads the database is done. The loader can't use it after.
+func (t *TeamLoader) releaseDB() {
 	if t.db != nil {
 		t.db.Release()
+		t.db = nil
+	}
+	if t.cl != nil {
+		t.cl.db = nil
 	}
 }
 
@@ -444,6 +454,10 @@ func (l *TeamLoader) Run(m MetaContext) error {
 	// merkle RPC, which has no query spans of its own to show it. Steps
 	// that do none (argument checks, loads the caller didn't ask for) run
 	// without one.
+	//
+	// The merkle lookup, an RPC to another service that reads nothing from
+	// this database and that no other step needs, comes last, after the
+	// connection is released (loadMerklePaths).
 	steps := []struct {
 		name   StepName
 		f      func(m MetaContext) error
@@ -463,10 +477,11 @@ func (l *TeamLoader) Run(m MetaContext) error {
 		}, true},
 		{"team_loader.load_committed_data", l.loadCommittedData, true},
 		{"team_loader.load_key_boxes", l.loadKeyBoxes, true},
-		{"team_loader.load_merkle", l.loadMerkle, true},
 		{"team_loader.load_removal_key", l.loadRemovalKey, l.Arg.LoadRemovalKey},
 		{"team_loader.load_remote_view_tokens", l.loadRemoteViewTokens, l.Arg.LoadRemoteViewTokens},
 		{"team_loader.load_hepks", l.loadHEPKs, true},
+		{"team_loader.release_db", func(MetaContext) error { l.releaseDB(); return nil }, false},
+		{"team_loader.load_merkle", l.loadMerkle, true},
 	}
 	for _, s := range steps {
 		run := s.f
@@ -622,7 +637,7 @@ func (l *TeamLoader) loadMerkle(m MetaContext) error {
 	}
 	keys = append(keys, tmp...)
 
-	res, err := l.cl.LoadMerkle(m, keys)
+	res, err := loadMerklePaths(m, keys)
 	if err != nil {
 		return err
 	}
@@ -697,16 +712,22 @@ func LoadTeamMembershipChain(
 	error,
 ) {
 	var ret rem.GenericChain
-	err := withTeamAndTok(m, arg.Team, arg.Tok, func(m MetaContext, db *pgxpool.Conn, _ proto.Role) error {
-		tmp, err := loadGenericChainWithConn(m, db, proto.ChainType_TeamMembership, arg.Team.Team.EntityID(), arg.Start)
-		if err != nil {
-			return err
-		}
-		ret = *tmp
-		return nil
-
+	var g *genericChainDB
+	var scoped MetaContext // m in the team's host scope, for the merkle lookup
+	err := withTeamAndTok(m, arg.Team, arg.Tok, func(m MetaContext, db *pgxpool.Conn, _ proto.Role) (err error) {
+		scoped = m
+		g, err = readGenericChain(m, db, proto.ChainType_TeamMembership, arg.Team.Team.EntityID(), arg.Start)
+		return err
 	})
-	return ret, err
+	if err != nil {
+		return ret, err
+	}
+	// withTeamAndTok has released its connection.
+	tmp, err := g.finish(scoped)
+	if err != nil {
+		return ret, err
+	}
+	return *tmp, nil
 }
 
 func LoadTeamRemoteViewTokens(

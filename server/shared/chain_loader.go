@@ -5,6 +5,7 @@ package shared
 
 import (
 	"errors"
+	"sync/atomic"
 
 	"github.com/foks-proj/go-foks/lib/core"
 	"github.com/foks-proj/go-foks/lib/merkle"
@@ -105,13 +106,23 @@ func (c *ChainLoader) LoadHEPKs(
 	return &ret, nil
 }
 
-func (c *ChainLoader) LoadMerkle(
+// loadMerklePaths looks keys up on the merkle_query service. It is an RPC
+// to another service and needs no database: callers release their
+// foks_users connection before it, so a slow merkle_query never leaves pool
+// connections checked out and idle (with User.sync running 8 loads at once,
+// that can empty the pool, as in the 2026-11-30 incident). It is a plain
+// function, not a ChainLoader method, so it can't reach a loader's
+// connection.
+func loadMerklePaths(
 	m MetaContext,
 	keys []proto.MerkleTreeRFOutput,
 ) (
 	*proto.MerklePathsCompressed,
 	error,
 ) {
+	if h := merkleLookupTestHook.Load(); h != nil {
+		(*h)(m)
+	}
 	marg := rem.MerkleMLookupArg{
 		HostID: m.HostID().IDp(),
 		Keys:   keys,
@@ -361,22 +372,46 @@ func LoadGenericChain(
 	if err != nil {
 		return nil, err
 	}
-	defer db.Release()
-	return loadGenericChainWithConn(m, db, typ, authenticatedEntity, start)
+	g, err := readGenericChain(m, db, typ, authenticatedEntity, start)
+	db.Release()
+	if err != nil {
+		return nil, err
+	}
+	return g.finish(m)
 }
 
-// loadGenericChainWithConn loads on a connection the caller already holds. A
-// caller holding a foks_users connection must not take a second one from the
-// same pool: once pool-max-conns such callers run at once, each holds one
-// and waits for another, and the server stops (staging, 2026-11-30).
-func loadGenericChainWithConn(
+// merkleLookupTestHook, when set, runs at the start of every loadMerklePaths.
+var merkleLookupTestHook atomic.Pointer[func(MetaContext)]
+
+// SetMerkleLookupTestHook is for tests: f runs at the start of every merkle
+// lookup a chain load makes, so a test can check what the load holds while
+// it waits on merkle_query. Call the returned func to remove it.
+func SetMerkleLookupTestHook(f func(MetaContext)) (restore func()) {
+	merkleLookupTestHook.Store(&f)
+	return func() { merkleLookupTestHook.Store(nil) }
+}
+
+// genericChainDB is a generic chain as read from the database, before its
+// merkle paths are looked up.
+type genericChainDB struct {
+	res  rem.GenericChain // all but Merkle
+	keys []proto.MerkleTreeRFOutput
+}
+
+// readGenericChain does a generic chain load's database reads, on a
+// connection the caller already holds. A caller holding a foks_users
+// connection must not take a second one from the same pool: once
+// pool-max-conns such callers run at once, each holds one and waits for
+// another, and the server stops (staging, 2026-11-30). The caller releases
+// the connection, then calls finish for the merkle paths.
+func readGenericChain(
 	m MetaContext,
 	db *pgxpool.Conn,
 	typ proto.ChainType,
 	authenticatedEntity proto.EntityID,
 	start proto.Seqno,
 ) (
-	*rem.GenericChain,
+	*genericChainDB,
 	error,
 ) {
 	u := NewChainLoader(authenticatedEntity, typ, start, db)
@@ -393,23 +428,31 @@ func loadGenericChainWithConn(
 	if err != nil {
 		return nil, err
 	}
-
-	merkle, err := u.LoadMerkle(m, merkleKeys)
-	if err != nil {
-		return nil, err
-	}
-
 	seed, err := u.LoadSubchainSeed(m)
 	if err != nil {
 		return nil, err
 	}
 
-	return &rem.GenericChain{
-		Links:        links,
-		Locations:    treeLocList,
-		Merkle:       *merkle,
-		LocationSeed: seed,
+	return &genericChainDB{
+		res: rem.GenericChain{
+			Links:        links,
+			Locations:    treeLocList,
+			LocationSeed: seed,
+		},
+		keys: merkleKeys,
 	}, nil
+}
+
+// finish looks up the chain's merkle paths. Call it with no foks_users
+// connection held.
+func (g *genericChainDB) finish(m MetaContext) (*rem.GenericChain, error) {
+	merkle, err := loadMerklePaths(m, g.keys)
+	if err != nil {
+		return nil, err
+	}
+	ret := g.res
+	ret.Merkle = *merkle
+	return &ret, nil
 }
 
 func collectHEPKFingerprints(links []proto.LinkOuter) ([]proto.HEPKFingerprint, error) {

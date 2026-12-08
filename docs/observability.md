@@ -129,11 +129,11 @@ Override names are checked only for shape (`Protocol.method`) and range. A missp
   TeamLoader.loadTeamChain                  (also inside User.sync, with sync.queued_ms)
     team_loader.init                        pg.acquire if the users pool made it wait
     team_loader.check_perms … load_key_boxes  one span per step, each with its queries
-    team_loader.load_merkle
-      merkle.mlookup  merkle.keys=N         the round trip to merkle_query
     team_loader.load_removal_key            only when requested; so is …
     team_loader.load_remote_view_tokens
     team_loader.load_hepks
+    team_loader.load_merkle                 after the users connection is released
+      merkle.mlookup  merkle.keys=N         the round trip to merkle_query
   TeamLoader.loadTeamMembershipChain
     team.check_token
     merkle.mlookup                          (user and generic chains too)
