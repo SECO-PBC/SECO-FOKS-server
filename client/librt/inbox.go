@@ -309,7 +309,10 @@ func (d *Minder) LocalInbox(
 			m.Warnw("LocalInbox", "stage", "render", "chid", chid, "err", err)
 			continue
 		}
-		if pm := pendingMark[chid]; pm > rv.ReadThrough {
+		// The user's own just-viewed reads (markLater) count at once, ahead
+		// of the server and of any sync that raced their marks.
+		pm := max(pendingMark[chid], d.app.readFloors.above(chid, row.ReadThrough))
+		if pm > rv.ReadThrough {
 			rv.ReadThrough = pm
 			rv.NumUnread = 0
 			if rv.LastSeq > pm {
