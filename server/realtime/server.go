@@ -209,6 +209,11 @@ func (c *ClientConn) RtGetReadReceipts(ctx context.Context, arg proto.RTAppID) (
 	return GetReadReceipts(m, rem.RtGetReadReceiptsArg{AppID: arg})
 }
 
+func (c *ClientConn) RtResolvePush(ctx context.Context, handle rem.RTPushHandle) (rem.RTPushEvent, error) {
+	m := shared.NewMetaContextConn(ctx, c)
+	return ResolvePush(m, handle)
+}
+
 var _ shared.RPCServer = (*Server)(nil)
 
 var _ rem.RealTimeInterface = (*ClientConn)(nil)

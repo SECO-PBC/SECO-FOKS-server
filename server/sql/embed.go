@@ -116,6 +116,9 @@ var realtimePatch10 string
 //go:embed patches/foks_realtime/p11.sql
 var realtimePatch11 string
 
+//go:embed patches/foks_realtime/p12.sql
+var realtimePatch12 string
+
 //go:embed patches/foks_kv_store/p1.sql
 var kvStorePatch1 string
 
@@ -162,5 +165,6 @@ var Patches = map[string]map[int]string{
 		9:  realtimePatch9,
 		10: realtimePatch10,
 		11: realtimePatch11,
+		12: realtimePatch12,
 	},
 }
