@@ -325,7 +325,7 @@ type inboxDecor struct {
 func (d *Minder) loadInboxDecor(m MetaContext) inboxDecor {
 	marks, err := d.dbGetPendingMarks(m)
 	if err != nil {
-		m.Warnw("LocalInbox", "stage", "pendingMarks", "err", err)
+		m.Warnw("inboxDecor", "stage", "pendingMarks", "err", err)
 	}
 	// An explicit mark also raises the plain pointer, so it counts for both.
 	ret := inboxDecor{
@@ -340,7 +340,7 @@ func (d *Minder) loadInboxDecor(m MetaContext) inboxDecor {
 	}
 	ret.numPending, ret.numFailed, err = d.outboxCounts(m)
 	if err != nil {
-		m.Warnw("LocalInbox", "stage", "outboxCounts", "err", err)
+		m.Warnw("inboxDecor", "stage", "outboxCounts", "err", err)
 	}
 	return ret
 }
