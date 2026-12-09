@@ -267,69 +267,127 @@ func (d *Minder) LocalInbox(
 	if err != nil {
 		return nil, err
 	}
-	// Offline decorations (docs/rt_offline.md, D4/D5): pending read-marks
-	// raise the effective read pointer (a channel read offline shouldn't keep
-	// showing unread here), and channels with queued/failed outbox messages
-	// carry a pending count for badging. Both best-effort.
-	marks, err := d.dbGetPendingMarks(m)
-	if err != nil {
-		m.Warnw("LocalInbox", "stage", "pendingMarks", "err", err)
-	}
-	// An explicit mark also raises the plain pointer, so it counts for both.
-	pendingMark := make(map[proto.RTChannelID]proto.RTMsgSeq, len(marks.Entries))
-	pendingExplicit := make(map[proto.RTChannelID]proto.RTMsgSeq)
-	for _, e := range marks.Entries {
-		pendingMark[e.Chid] = max(pendingMark[e.Chid], e.Seq)
-		if e.Explicit {
-			pendingExplicit[e.Chid] = max(pendingExplicit[e.Chid], e.Seq)
-		}
-	}
-	numPending, numFailed, err := d.outboxCounts(m)
-	if err != nil {
-		m.Warnw("LocalInbox", "stage", "outboxCounts", "err", err)
-	}
-
+	decor := d.loadInboxDecor(m)
 	ret := lcl.RTInboxView{Vers: state.Vers}
 	for _, chid := range state.Channels {
-		var row rem.RTInboxChannel
-		_, err := m.DbGet(&row, libclient.DbTypeSoft, &scope,
-			lcl.DataType_RTInboxChannel, chid)
+		rv, err := d.inboxRowView(m, &scope, chid, decor)
 		if err != nil {
-			m.Warnw("LocalInbox", "stage", "dbGet", "chid", chid, "err", err)
+			m.Warnw("LocalInbox", "stage", "row", "chid", chid, "err", err)
 			continue
 		}
-		// Defensive: an archived channel is removed from the index above, so
-		// this should not be reachable. A row that survived a partial apply
-		// must not resurface as a live conversation.
-		if row.Md.Archived {
-			continue
+		if rv != nil {
+			ret.Rows = append(ret.Rows, *rv)
 		}
-		rv, err := d.renderInboxRow(m, &row)
-		if err != nil {
-			m.Warnw("LocalInbox", "stage", "render", "chid", chid, "err", err)
-			continue
-		}
-		// The user's own just-viewed reads (markLater) count at once, ahead
-		// of the server and of any sync that raced their marks.
-		pm := max(pendingMark[chid], d.app.readFloors.above(chid, row.ReadThrough))
-		if pm > rv.ReadThrough {
-			rv.ReadThrough = pm
-			rv.NumUnread = 0
-			if rv.LastSeq > pm {
-				rv.NumUnread = uint64(rv.LastSeq - pm)
-			}
-		}
-		if pe := pendingExplicit[chid]; pe > rv.ExplicitReadThrough {
-			rv.ExplicitReadThrough = pe
-		}
-		rv.NumPending = numPending[chid]
-		rv.NumFailed = numFailed[chid]
-		ret.Rows = append(ret.Rows, *rv)
 	}
 	slices.SortFunc(ret.Rows, func(a, b lcl.RTInboxRowView) int {
 		return cmp.Compare(b.InboxVersion, a.InboxVersion)
 	})
 	return &ret, nil
+}
+
+// InboxRow renders one channel's inbox row from local storage exactly as
+// LocalInbox renders it, or nil when the channel is not in the stored inbox
+// (never synced, or archived). Only that channel's team is loaded: a caller
+// that knows the channel (a push handle names it) need not decrypt every
+// other chat to find its row. No network beyond that team load.
+func (d *Minder) InboxRow(
+	m MetaContext,
+	appID proto.RTAppID,
+	chid proto.RTChannelID,
+) (
+	*lcl.RTInboxRowView,
+	error,
+) {
+	state, err := d.dbGetInboxSyncState(m, appID)
+	if err != nil {
+		return nil, err
+	}
+	// The index, not the row's presence, says what is in the inbox: an
+	// archived channel's stored row is deleted best-effort and may linger.
+	if !slices.ContainsFunc(state.Channels, chid.Eq) {
+		return nil, nil
+	}
+	scope := d.inboxScope(appID)
+	return d.inboxRowView(m, &scope, chid, d.loadInboxDecor(m))
+}
+
+// inboxDecor is the offline state laid over stored rows (docs/rt_offline.md,
+// D4/D5): pending read-marks raise the effective read pointer (a channel read
+// offline shouldn't keep showing unread), and channels with queued/failed
+// outbox messages carry a pending count for badging. Both best-effort.
+type inboxDecor struct {
+	pendingMark     map[proto.RTChannelID]proto.RTMsgSeq
+	pendingExplicit map[proto.RTChannelID]proto.RTMsgSeq
+	numPending      map[proto.RTChannelID]uint64
+	numFailed       map[proto.RTChannelID]uint64
+}
+
+func (d *Minder) loadInboxDecor(m MetaContext) inboxDecor {
+	marks, err := d.dbGetPendingMarks(m)
+	if err != nil {
+		m.Warnw("LocalInbox", "stage", "pendingMarks", "err", err)
+	}
+	// An explicit mark also raises the plain pointer, so it counts for both.
+	ret := inboxDecor{
+		pendingMark:     make(map[proto.RTChannelID]proto.RTMsgSeq, len(marks.Entries)),
+		pendingExplicit: make(map[proto.RTChannelID]proto.RTMsgSeq),
+	}
+	for _, e := range marks.Entries {
+		ret.pendingMark[e.Chid] = max(ret.pendingMark[e.Chid], e.Seq)
+		if e.Explicit {
+			ret.pendingExplicit[e.Chid] = max(ret.pendingExplicit[e.Chid], e.Seq)
+		}
+	}
+	ret.numPending, ret.numFailed, err = d.outboxCounts(m)
+	if err != nil {
+		m.Warnw("LocalInbox", "stage", "outboxCounts", "err", err)
+	}
+	return ret
+}
+
+// inboxRowView reads one stored row and renders it with decor applied; nil
+// for an archived row.
+func (d *Minder) inboxRowView(
+	m MetaContext,
+	scope *lcl.RTInboxScope,
+	chid proto.RTChannelID,
+	decor inboxDecor,
+) (
+	*lcl.RTInboxRowView,
+	error,
+) {
+	var row rem.RTInboxChannel
+	_, err := m.DbGet(&row, libclient.DbTypeSoft, scope,
+		lcl.DataType_RTInboxChannel, chid)
+	if err != nil {
+		return nil, err
+	}
+	// Defensive: an archived channel is removed from the index, so this
+	// should not be reachable. A row that survived a partial apply must not
+	// resurface as a live conversation.
+	if row.Md.Archived {
+		return nil, nil
+	}
+	rv, err := d.renderInboxRow(m, &row)
+	if err != nil {
+		return nil, err
+	}
+	// The user's own just-viewed reads (markLater) count at once, ahead of
+	// the server and of any sync that raced their marks.
+	pm := max(decor.pendingMark[chid], d.app.readFloors.above(chid, row.ReadThrough))
+	if pm > rv.ReadThrough {
+		rv.ReadThrough = pm
+		rv.NumUnread = 0
+		if rv.LastSeq > pm {
+			rv.NumUnread = uint64(rv.LastSeq - pm)
+		}
+	}
+	if pe := decor.pendingExplicit[chid]; pe > rv.ExplicitReadThrough {
+		rv.ExplicitReadThrough = pe
+	}
+	rv.NumPending = decor.numPending[chid]
+	rv.NumFailed = decor.numFailed[chid]
+	return rv, nil
 }
 
 // configTeamByID addresses a parent team by its ID, using the ad-hoc arm for

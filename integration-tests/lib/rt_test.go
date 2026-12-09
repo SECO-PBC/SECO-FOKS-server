@@ -2180,6 +2180,51 @@ func TestRTInboxPendingCount(t *testing.T) {
 	require.Equal(t, uint64(0), view.Rows[0].NumPending)
 }
 
+// TestRTInboxRow: one channel's row, rendered alone, is the row LocalInbox
+// renders for it -- offline overlays (a pending read mark, queued sends)
+// included -- and a channel the inbox does not hold has none.
+func TestRTInboxRow(t *testing.T) {
+	r := makeRTOutboxTestRig(t)
+
+	for _, b := range []string{"one", "two", "three"} {
+		_, err := r.send(t, b)
+		require.NoError(t, err)
+	}
+	_, err := r.minder.SyncInbox(r.mb, proto.RTAppID_Chat)
+	require.NoError(t, err)
+
+	r.minder.SetTestHooks(&librt.MinderTestHooks{
+		ReadThroughRPC: func(librt.MetaContext, rem.RTReadThroughArg) error {
+			return simTransportErr()
+		},
+		SendRPC: func(librt.MetaContext, rem.RTSendArg) (*rem.RTSendRes, error) {
+			return nil, simTransportErr()
+		},
+	})
+	err = r.minder.ReadThrough(r.mb, team.WrapNamedPtr(r.fqt), proto.RTAppID_Chat,
+		makeChannelSpecifierWithString("foo"), 2)
+	require.NoError(t, err)
+	r.sendExpectQueued(t, "stuck")
+
+	view, err := r.minder.LocalInbox(r.mb, proto.RTAppID_Chat)
+	require.NoError(t, err)
+	require.Len(t, view.Rows, 1)
+	want := view.Rows[0]
+	require.Equal(t, proto.RTMsgSeq(2), want.ReadThrough)
+	require.Equal(t, uint64(1), want.NumPending)
+
+	got, err := r.minder.InboxRow(r.mb, proto.RTAppID_Chat, want.Ch.Id)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, want, *got)
+
+	var other proto.RTChannelID
+	other[len(other)-1] = 0x42
+	none, err := r.minder.InboxRow(r.mb, proto.RTAppID_Chat, other)
+	require.NoError(t, err)
+	require.Nil(t, none)
+}
+
 // TestRTOfflineChannelResolution: with the channel-list RPC unreachable,
 // resolution falls back to the cached channel set, so the offline write path
 // actually engages in real disconnected use -- the failure mode where every

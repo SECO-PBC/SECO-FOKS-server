@@ -531,6 +531,9 @@ func TestArchivedLeavesTheInbox(t *testing.T) {
 	// archiving is supposed to do.
 	require.NotContains(t, inboxIndex(t, sc.bob), sc.pubID,
 		"the archived channel must be gone from the stored inbox index")
+	row, err := sc.bob.minder.InboxRow(sc.bob.m, proto.RTAppID_Chat, sc.pubID)
+	require.NoError(t, err)
+	require.Nil(t, row, "InboxRow must not render an archived channel")
 
 	// Unarchiving brings it back, with its history.
 	require.NoError(t, sc.setArchived(t, sc.alice, sc.pubSpec(), false))
@@ -539,6 +542,9 @@ func TestArchivedLeavesTheInbox(t *testing.T) {
 	require.True(t, inboxHas(t, sc.bob, sc.pubID),
 		"unarchiving must restore the channel to the inbox")
 	require.Contains(t, inboxIndex(t, sc.bob), sc.pubID)
+	row, err = sc.bob.minder.InboxRow(sc.bob.m, proto.RTAppID_Chat, sc.pubID)
+	require.NoError(t, err)
+	require.NotNil(t, row)
 }
 
 func inboxIndex(t *testing.T, a *privActor) []proto.RTChannelID {
