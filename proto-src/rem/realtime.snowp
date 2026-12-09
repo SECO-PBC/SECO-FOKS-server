@@ -168,6 +168,19 @@ struct RTPushNotify {
     handle @1 : Blob;
 }
 
+// FORK-ONLY (push-event-handle). A push_outbox row's random handle. The
+// relay sends it to the device in place of anything naming a channel or a
+// message; only the row's recipient can resolve it (rtResolvePush).
+typedef RTPushHandle = Blob(16);
+
+// FORK-ONLY (push-event-handle). The channel and seq of the caller's own
+// push row: the message a message wake is about, or the seq a read push
+// read through.
+struct RTPushEvent {
+    channelID @0 : lib.RTChannelID;
+    seq @1 : lib.RTMsgSeq;
+}
+
 // What rtUpdateChannel does to a channel's description. Keep and Clear are
 // distinct so that a rename which says nothing about the description leaves
 // it alone. Same shape as upstream #376.
@@ -458,4 +471,13 @@ protocol RealTime
     rtGetReadReceipts @211 (
         appID @0 : lib.RTAppID
     ) -> Bool;
+
+    // FORK-ONLY (push-event-handle). The channel and seq of the CALLER's own
+    // message or read push row that carries the handle, while the caller can
+    // still read the channel. Anything else -- another member's row, a
+    // summary or invitation row, a handle never issued or already pruned, a
+    // channel the caller lost access to -- is RowNotFound, the same error.
+    rtResolvePush @212 (
+        handle @0 : RTPushHandle
+    ) -> RTPushEvent;
 }

@@ -851,6 +851,89 @@ func (r *RTPushNotify) Decode(dec rpc.Decoder) error {
 
 func (r *RTPushNotify) Bytes() []byte { return nil }
 
+type RTPushHandle [16]byte
+type RTPushHandleInternal__ [16]byte
+
+func (r RTPushHandle) Export() *RTPushHandleInternal__ {
+	tmp := (([16]byte)(r))
+	return ((*RTPushHandleInternal__)(&tmp))
+}
+func (r RTPushHandleInternal__) Import() RTPushHandle {
+	tmp := ([16]byte)(r)
+	return RTPushHandle((func(x *[16]byte) (ret [16]byte) {
+		if x == nil {
+			return ret
+		}
+		return *x
+	})(&tmp))
+}
+
+func (r *RTPushHandle) Encode(enc rpc.Encoder) error {
+	return enc.Encode(r.Export())
+}
+
+func (r *RTPushHandle) Decode(dec rpc.Decoder) error {
+	var tmp RTPushHandleInternal__
+	err := dec.Decode(&tmp)
+	if err != nil {
+		return err
+	}
+	*r = tmp.Import()
+	return nil
+}
+
+func (r RTPushHandle) Bytes() []byte {
+	return (r)[:]
+}
+
+type RTPushEvent struct {
+	ChannelID lib.RTChannelID
+	Seq       lib.RTMsgSeq
+}
+type RTPushEventInternal__ struct {
+	_struct   struct{} `codec:",toarray"` //lint:ignore U1000 msgpack internal field
+	ChannelID *lib.RTChannelIDInternal__
+	Seq       *lib.RTMsgSeqInternal__
+}
+
+func (r RTPushEventInternal__) Import() RTPushEvent {
+	return RTPushEvent{
+		ChannelID: (func(x *lib.RTChannelIDInternal__) (ret lib.RTChannelID) {
+			if x == nil {
+				return ret
+			}
+			return x.Import()
+		})(r.ChannelID),
+		Seq: (func(x *lib.RTMsgSeqInternal__) (ret lib.RTMsgSeq) {
+			if x == nil {
+				return ret
+			}
+			return x.Import()
+		})(r.Seq),
+	}
+}
+func (r RTPushEvent) Export() *RTPushEventInternal__ {
+	return &RTPushEventInternal__{
+		ChannelID: r.ChannelID.Export(),
+		Seq:       r.Seq.Export(),
+	}
+}
+func (r *RTPushEvent) Encode(enc rpc.Encoder) error {
+	return enc.Encode(r.Export())
+}
+
+func (r *RTPushEvent) Decode(dec rpc.Decoder) error {
+	var tmp RTPushEventInternal__
+	err := dec.Decode(&tmp)
+	if err != nil {
+		return err
+	}
+	*r = tmp.Import()
+	return nil
+}
+
+func (r *RTPushEvent) Bytes() []byte { return nil }
+
 type RTChannelDescUpdateType int
 
 const (
@@ -2844,6 +2927,45 @@ func (r *RtGetReadReceiptsArg) Decode(dec rpc.Decoder) error {
 
 func (r *RtGetReadReceiptsArg) Bytes() []byte { return nil }
 
+type RtResolvePushArg struct {
+	Handle RTPushHandle
+}
+type RtResolvePushArgInternal__ struct {
+	_struct struct{} `codec:",toarray"` //lint:ignore U1000 msgpack internal field
+	Handle  *RTPushHandleInternal__
+}
+
+func (r RtResolvePushArgInternal__) Import() RtResolvePushArg {
+	return RtResolvePushArg{
+		Handle: (func(x *RTPushHandleInternal__) (ret RTPushHandle) {
+			if x == nil {
+				return ret
+			}
+			return x.Import()
+		})(r.Handle),
+	}
+}
+func (r RtResolvePushArg) Export() *RtResolvePushArgInternal__ {
+	return &RtResolvePushArgInternal__{
+		Handle: r.Handle.Export(),
+	}
+}
+func (r *RtResolvePushArg) Encode(enc rpc.Encoder) error {
+	return enc.Encode(r.Export())
+}
+
+func (r *RtResolvePushArg) Decode(dec rpc.Decoder) error {
+	var tmp RtResolvePushArgInternal__
+	err := dec.Decode(&tmp)
+	if err != nil {
+		return err
+	}
+	*r = tmp.Import()
+	return nil
+}
+
+func (r *RtResolvePushArg) Bytes() []byte { return nil }
+
 type RealTimeInterface interface {
 	RtNewChannel(context.Context, RtNewChannelArg) error
 	RtGetChannel(context.Context, lib.RTChannelID) (RTChannelMetadata, error)
@@ -2869,6 +2991,7 @@ type RealTimeInterface interface {
 	RtSetChannelMuted(context.Context, RtSetChannelMutedArg) error
 	RtSetReadReceipts(context.Context, RtSetReadReceiptsArg) error
 	RtGetReadReceipts(context.Context, lib.RTAppID) (bool, error)
+	RtResolvePush(context.Context, RTPushHandle) (RTPushEvent, error)
 	ErrorWrapper() func(error) lib.Status
 	CheckArgHeader(ctx context.Context, h lib.Header) error
 	MakeResHeader() lib.Header
@@ -3449,6 +3572,30 @@ func (c RealTimeClient) RtGetReadReceipts(ctx context.Context, appID lib.RTAppID
 		}
 	}
 	res = tmp.Data
+	return
+}
+func (c RealTimeClient) RtResolvePush(ctx context.Context, handle RTPushHandle) (res RTPushEvent, err error) {
+	arg := RtResolvePushArg{
+		Handle: handle,
+	}
+	warg := &rpc.DataWrap[lib.Header, *RtResolvePushArgInternal__]{
+		Data: arg.Export(),
+	}
+	if c.MakeArgHeader != nil {
+		warg.Header = c.MakeArgHeader()
+	}
+	var tmp rpc.DataWrap[lib.Header, RTPushEventInternal__]
+	err = c.Cli.Call2(ctx, rpc.NewMethodV2(RealTimeProtocolID, 212, "RealTime.rtResolvePush"), warg, &tmp, 0*time.Millisecond, realTimeErrorUnwrapperAdapter{h: c.ErrorUnwrapper})
+	if err != nil {
+		return
+	}
+	if c.CheckResHeader != nil {
+		err = c.CheckResHeader(ctx, tmp.Header)
+		if err != nil {
+			return
+		}
+	}
+	res = tmp.Data.Import()
 	return
 }
 func RealTimeProtocol(i RealTimeInterface) rpc.ProtocolV2 {
@@ -4149,6 +4296,35 @@ func RealTimeProtocol(i RealTimeInterface) rpc.ProtocolV2 {
 					},
 				},
 				Name: "rtGetReadReceipts",
+			},
+			212: {
+				ServeHandlerDescription: rpc.ServeHandlerDescription{
+					MakeArg: func() interface{} {
+						var ret rpc.DataWrap[lib.Header, *RtResolvePushArgInternal__]
+						return &ret
+					},
+					Handler: func(ctx context.Context, args interface{}) (interface{}, error) {
+						typedWrappedArg, ok := args.(*rpc.DataWrap[lib.Header, *RtResolvePushArgInternal__])
+						if !ok {
+							err := rpc.NewTypeError((*rpc.DataWrap[lib.Header, *RtResolvePushArgInternal__])(nil), args)
+							return nil, err
+						}
+						if err := i.CheckArgHeader(ctx, typedWrappedArg.Header); err != nil {
+							return nil, err
+						}
+						typedArg := typedWrappedArg.Data
+						tmp, err := i.RtResolvePush(ctx, (typedArg.Import()).Handle)
+						if err != nil {
+							return nil, err
+						}
+						ret := rpc.DataWrap[lib.Header, *RTPushEventInternal__]{
+							Data:   tmp.Export(),
+							Header: i.MakeResHeader(),
+						}
+						return &ret, nil
+					},
+				},
+				Name: "rtResolvePush",
 			},
 		},
 		WrapError: RealTimeMakeGenericErrorWrapper(i.ErrorWrapper()),

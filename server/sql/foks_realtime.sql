@@ -318,8 +318,12 @@ CREATE TABLE push_outbox (
     status push_status NOT NULL,
     ctime TIMESTAMPTZ NOT NULL,
     mtime TIMESTAMPTZ NOT NULL,
+    /* fork-only (p12): random, per row; rtResolvePush turns it back into
+     * (channel, seq) for the row's own recipient */
+    handle BYTEA NOT NULL DEFAULT uuid_send(gen_random_uuid()),
     PRIMARY KEY(short_host_id, id)
 );
+CREATE UNIQUE INDEX push_outbox_handle_idx ON push_outbox(short_host_id, handle);
 CREATE INDEX push_outbox_queue_idx ON push_outbox(status, ctime) WHERE status IN ('queued', 'sending');
 CREATE INDEX push_outbox_user_idx ON push_outbox(short_host_id, uid, ctime);
 /* fork-only (p8): the holder's release and hold-end scans */
@@ -374,3 +378,4 @@ INSERT INTO schema_patches (id, ctime) VALUES (8, NOW());
 INSERT INTO schema_patches (id, ctime) VALUES (9, NOW());
 INSERT INTO schema_patches (id, ctime) VALUES (10, NOW());
 INSERT INTO schema_patches (id, ctime) VALUES (11, NOW());
+INSERT INTO schema_patches (id, ctime) VALUES (12, NOW());

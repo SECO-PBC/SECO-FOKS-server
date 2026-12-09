@@ -1380,6 +1380,22 @@ func (d *Minder) ReadReceipts(m MetaContext, appID proto.RTAppID) (bool, error) 
 	return cli.RtGetReadReceipts(m.Ctx(), appID)
 }
 
+// ResolvePush returns the channel and seq of the caller's own push that
+// carries handle (fork-only, push-event-handle): the message a message wake
+// is about, or the seq a read push read through. RowNotFound for any handle
+// that is not the caller's, or whose channel they can no longer read.
+func (d *Minder) ResolvePush(m MetaContext, handle rem.RTPushHandle) (*rem.RTPushEvent, error) {
+	_, cli, err := d.clientLocal(m.Base(), d.au)
+	if err != nil {
+		return nil, err
+	}
+	ev, err := cli.RtResolvePush(m.Ctx(), handle)
+	if err != nil {
+		return nil, err
+	}
+	return &ev, nil
+}
+
 // GetInboxVersion returns the caller's current global inbox version for the
 // app -- the head that GetChangedThreads pages toward.
 func (d *Minder) GetInboxVersion(
