@@ -1010,6 +1010,14 @@ type ClientVersionConfigJSON struct {
 
 type ClientConfigJSON struct {
 	ClientVersion_ *ClientVersionConfigJSON `json:"version"`
+	MinAppBuild_   uint64                   `json:"min_app_build"`
+}
+
+func (c *ClientConfigJSON) MinAppBuild() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.MinAppBuild_
 }
 
 func (j *ClientVersionConfigJSON) MinVersion() *proto.SemVer {

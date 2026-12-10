@@ -165,8 +165,37 @@ func (p *ProbeArg) Decode(dec rpc.Decoder) error {
 
 func (p *ProbeArg) Bytes() []byte { return nil }
 
+type MinAppBuildArg struct {
+}
+type MinAppBuildArgInternal__ struct {
+	_struct struct{} `codec:",toarray"` //lint:ignore U1000 msgpack internal field
+}
+
+func (m MinAppBuildArgInternal__) Import() MinAppBuildArg {
+	return MinAppBuildArg{}
+}
+func (m MinAppBuildArg) Export() *MinAppBuildArgInternal__ {
+	return &MinAppBuildArgInternal__{}
+}
+func (m *MinAppBuildArg) Encode(enc rpc.Encoder) error {
+	return enc.Encode(m.Export())
+}
+
+func (m *MinAppBuildArg) Decode(dec rpc.Decoder) error {
+	var tmp MinAppBuildArgInternal__
+	err := dec.Decode(&tmp)
+	if err != nil {
+		return err
+	}
+	*m = tmp.Import()
+	return nil
+}
+
+func (m *MinAppBuildArg) Bytes() []byte { return nil }
+
 type ProbeInterface interface {
 	Probe(context.Context, ProbeArg) (ProbeRes, error)
+	MinAppBuild(context.Context) (uint64, error)
 	ErrorWrapper() func(error) lib.Status
 	CheckArgHeader(ctx context.Context, h lib.Header) error
 	MakeResHeader() lib.Header
@@ -233,6 +262,28 @@ func (c ProbeClient) Probe(ctx context.Context, arg ProbeArg) (res ProbeRes, err
 	res = tmp.Data.Import()
 	return
 }
+func (c ProbeClient) MinAppBuild(ctx context.Context) (res uint64, err error) {
+	var arg MinAppBuildArg
+	warg := &rpc.DataWrap[lib.Header, *MinAppBuildArgInternal__]{
+		Data: arg.Export(),
+	}
+	if c.MakeArgHeader != nil {
+		warg.Header = c.MakeArgHeader()
+	}
+	var tmp rpc.DataWrap[lib.Header, uint64]
+	err = c.Cli.Call2(ctx, rpc.NewMethodV2(ProbeProtocolID, 200, "Probe.minAppBuild"), warg, &tmp, 0*time.Millisecond, probeErrorUnwrapperAdapter{h: c.ErrorUnwrapper})
+	if err != nil {
+		return
+	}
+	if c.CheckResHeader != nil {
+		err = c.CheckResHeader(ctx, tmp.Header)
+		if err != nil {
+			return
+		}
+	}
+	res = tmp.Data
+	return
+}
 func ProbeProtocol(i ProbeInterface) rpc.ProtocolV2 {
 	return rpc.ProtocolV2{
 		Name: "Probe",
@@ -266,6 +317,34 @@ func ProbeProtocol(i ProbeInterface) rpc.ProtocolV2 {
 					},
 				},
 				Name: "probe",
+			},
+			200: {
+				ServeHandlerDescription: rpc.ServeHandlerDescription{
+					MakeArg: func() interface{} {
+						var ret rpc.DataWrap[lib.Header, *MinAppBuildArgInternal__]
+						return &ret
+					},
+					Handler: func(ctx context.Context, args interface{}) (interface{}, error) {
+						typedWrappedArg, ok := args.(*rpc.DataWrap[lib.Header, *MinAppBuildArgInternal__])
+						if !ok {
+							err := rpc.NewTypeError((*rpc.DataWrap[lib.Header, *MinAppBuildArgInternal__])(nil), args)
+							return nil, err
+						}
+						if err := i.CheckArgHeader(ctx, typedWrappedArg.Header); err != nil {
+							return nil, err
+						}
+						tmp, err := i.MinAppBuild(ctx)
+						if err != nil {
+							return nil, err
+						}
+						ret := rpc.DataWrap[lib.Header, uint64]{
+							Data:   tmp,
+							Header: i.MakeResHeader(),
+						}
+						return &ret, nil
+					},
+				},
+				Name: "minAppBuild",
 			},
 		},
 		WrapError: ProbeMakeGenericErrorWrapper(i.ErrorWrapper()),

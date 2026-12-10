@@ -606,6 +606,9 @@ type ClientVersioner interface {
 
 type ClientConfigger interface {
 	ClientVersion() ClientVersioner
+	// MinAppBuild is the oldest app build number this server still works
+	// with (fork-only, for the SECO app's update screen); 0 means none.
+	MinAppBuild() uint64
 }
 
 type EmptyConfig struct{}

@@ -30,3 +30,16 @@ func ClientVersionInfo(
 	}
 	return &ret, nil
 }
+
+// MinAppBuild answers rem.Probe's minAppBuild: the oldest app build this
+// server still works with, or 0 when the config sets none.
+func MinAppBuild(m MetaContext) (uint64, error) {
+	ccfg, err := m.G().Config().ClientConfig(m.Ctx())
+	if err != nil {
+		return 0, err
+	}
+	if ccfg == nil {
+		return 0, nil
+	}
+	return ccfg.MinAppBuild(), nil
+}
