@@ -36,4 +36,13 @@ protocol Probe
         hostchainLastSeqno @1 : lib.Seqno,
         hostID @2 : Option(lib.HostID)
     ) -> ProbeRes;
+
+    // Fork-only methods are numbered from @200, so upstream can keep
+    // appending after @1 without a collision.
+    //
+    // The oldest app build this server still works with, from the server
+    // config's client.min_app_build; 0 means no minimum. Unauthenticated,
+    // like probe, because an app asks before anyone signs in. An app below
+    // the minimum shows an update screen.
+    minAppBuild @200 () -> Uint;
 }

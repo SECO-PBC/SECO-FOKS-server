@@ -1123,6 +1123,10 @@ func (c *RegClientConn) Probe(ctx context.Context, arg rem.ProbeArg) (rem.ProbeR
 	return shared.LoadProbe(m, arg)
 }
 
+func (c *RegClientConn) MinAppBuild(ctx context.Context) (uint64, error) {
+	return shared.MinAppBuild(shared.NewMetaContextConn(ctx, c))
+}
+
 func (c *RegClientConn) JoinWaitList(ctx context.Context, em proto.Email) (proto.WaitListID, error) {
 	m := shared.NewMetaContextConn(ctx, c)
 	var ret proto.WaitListID

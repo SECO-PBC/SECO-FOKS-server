@@ -717,6 +717,10 @@ func (c *UserClientConn) Probe(ctx context.Context, arg rem.ProbeArg) (rem.Probe
 	return shared.LoadProbe(m, arg)
 }
 
+func (c *UserClientConn) MinAppBuild(ctx context.Context) (uint64, error) {
+	return shared.MinAppBuild(shared.NewMetaContextConn(ctx, c))
+}
+
 func (c *UserClientConn) TestQueueService(ctx context.Context, arg infra.TestQueueServiceArg) ([]byte, error) {
 	m := shared.NewMetaContextConn(ctx, c)
 	q := m.G().QueueServer(ctx)

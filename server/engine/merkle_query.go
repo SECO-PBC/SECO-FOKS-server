@@ -188,6 +188,10 @@ func (c *MerkleQueryClientConn) Probe(ctx context.Context, arg rem.ProbeArg) (re
 	return shared.LoadProbe(m, arg)
 }
 
+func (c *MerkleQueryClientConn) MinAppBuild(ctx context.Context) (uint64, error) {
+	return shared.MinAppBuild(shared.NewMetaContextConn(ctx, c))
+}
+
 func (m *MerkleQueryClientConn) SelectVHost(ctx context.Context, hid proto.HostID) error {
 	return shared.SelectVHost(ctx, m, hid)
 }

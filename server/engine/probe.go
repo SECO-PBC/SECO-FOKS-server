@@ -64,6 +64,10 @@ func (c *ProbeClientConn) Probe(ctx context.Context, arg rem.ProbeArg) (rem.Prob
 	return shared.LoadProbe(mctx, arg)
 }
 
+func (c *ProbeClientConn) MinAppBuild(ctx context.Context) (uint64, error) {
+	return shared.MinAppBuild(shared.NewMetaContext(ctx, c.srv.G()))
+}
+
 func (s *ProbeServer) ToRPCServer() shared.RPCServer { return s }
 
 var _ rem.ProbeInterface = (*ProbeClientConn)(nil)
