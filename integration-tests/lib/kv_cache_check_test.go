@@ -9,6 +9,7 @@ import (
 	"github.com/foks-proj/go-foks/client/libclient"
 	"github.com/foks-proj/go-foks/client/libkv"
 	"github.com/foks-proj/go-foks/lib/core"
+	"github.com/foks-proj/go-foks/lib/kv"
 	"github.com/foks-proj/go-foks/proto/lcl"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/foks-proj/go-foks/proto/rem"
@@ -183,8 +184,36 @@ func TestKvCacheCheckVersionVector(t *testing.T) {
 		Path: []proto.DirVersion{{Id: *rID, Vers: rV}},
 	}), "root not cached (vv.Root = 0) is not checked")
 
+	// Size limits (kv.MaxVersionVectorDirs / MaxVersionVectorDirents). A
+	// vector exactly at both limits -- real entries, repeated -- runs as one
+	// batch and passes; one entry more is refused as bad args.
+	atLimit := func() proto.PathVersionVector {
+		vv := proto.PathVersionVector{Root: rootV}
+		n := 0
+		for i := 0; i < kv.MaxVersionVectorDirs; i++ {
+			d := proto.DirVersion{Id: *rID, Vers: rV}
+			for _, de := range rDe {
+				if n == kv.MaxVersionVectorDirents {
+					break
+				}
+				d.De = append(d.De, de)
+				n++
+			}
+			vv.Path = append(vv.Path, d)
+		}
+		require.Equal(t, kv.MaxVersionVectorDirents, n)
+		return vv
+	}
+	require.NoError(t, checkA(atLimit()), "vector at both size limits")
+	vv := atLimit()
+	vv.Path = append(vv.Path, proto.DirVersion{Id: *rID, Vers: rV})
+	require.Equal(t, core.BadArgsError("version vector has too many dirs"), checkA(vv), "one dir over")
+	vv = atLimit()
+	vv.Path[len(vv.Path)-1].De = append(vv.Path[len(vv.Path)-1].De, rDe[0])
+	require.Equal(t, core.BadArgsError("version vector has too many dirents"), checkA(vv), "one dirent over")
+
 	// Stale dir: the answer names the dir at its current version, no dirents.
-	vv := fresh()
+	vv = fresh()
 	vv.Path[0].Vers = 0
 	requireStale(t, proto.PathVersionVector{
 		Root: rootV,

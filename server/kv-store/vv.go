@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/foks-proj/go-foks/lib/core"
+	"github.com/foks-proj/go-foks/lib/kv"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/foks-proj/go-foks/server/shared"
 	"github.com/jackc/pgx/v5"
@@ -191,6 +192,25 @@ func newVersionPlan(
 	return p
 }
 
+// checkVersionVectorSize refuses a vector larger than any real client sends
+// (see kv.MaxVersionVectorDirs). It runs before anything is queued: each
+// entry costs a query, and the whole batch is sent before any result is
+// read, so without it a caller could make the server build, send and run
+// an arbitrary number of queries behind one missing dir.
+func checkVersionVectorSize(vv *proto.PathVersionVector) error {
+	if len(vv.Path) > kv.MaxVersionVectorDirs {
+		return core.BadArgsError("version vector has too many dirs")
+	}
+	n := 0
+	for _, d := range vv.Path {
+		n += len(d.De)
+		if n > kv.MaxVersionVectorDirents {
+			return core.BadArgsError("version vector has too many dirents")
+		}
+	}
+	return nil
+}
+
 // checkVersionVector checks a client's cached versions against the current
 // ones, and answers KVStaleCacheError naming every node that moved.
 //
@@ -213,6 +233,10 @@ func checkVersionVector(
 ) (err error) {
 	if vv == nil {
 		return nil
+	}
+	err = checkVersionVectorSize(vv)
+	if err != nil {
+		return err
 	}
 	role, err := core.ImportRole(rp)
 	if err != nil {
