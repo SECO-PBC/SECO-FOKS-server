@@ -29,6 +29,7 @@ type pgTracer struct {
 }
 
 var _ pgx.QueryTracer = (*pgTracer)(nil)
+var _ pgx.BatchTracer = (*pgTracer)(nil)
 var _ pgxpool.AcquireTracer = (*pgTracer)(nil)
 
 // InstallPgTracer hooks pool queries and acquires into telemetry. No-op when
@@ -44,6 +45,7 @@ func (t *Telemetry) InstallPgTracer(cfg *pgxpool.Config, dbType string) {
 type pgQueryKey struct{}
 type pgAcquireKey struct{}
 type pgNoTelemetryKey struct{}
+type pgBatchKey struct{}
 
 // withoutPgTelemetry marks ctx so pgTracer records nothing for its queries
 // and acquires. It's for telemetry's own queries (the push_outbox probe), so
@@ -133,6 +135,90 @@ func (p *pgTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Trac
 		}
 	}
 	p.t.inst.dbQueryDuration.Record(ctx, elapsed, metric.WithAttributes(p.dbType, opAttr, attribute.String("outcome", outcome)))
+	if st.span != nil {
+		st.span.End()
+	}
+}
+
+// pgBatchOp is the db.operation.name of a pipelined pgx.Batch, and the
+// suffix of its span name. One batch is one round trip, so it is one span and
+// one foks.db.query.duration sample, not one per statement.
+const pgBatchOp = "BATCH"
+
+type pgBatchState struct {
+	start time.Time
+	span  trace.Span
+	err   error // the first statement error, for the span status
+	ended bool
+}
+
+// TraceBatchStart is pgx's hook for SendBatch, which bypasses
+// TraceQueryStart: without it a batch would be invisible to telemetry.
+func (p *pgTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if pgTelemetryOff(ctx) {
+		return ctx
+	}
+	st := &pgBatchState{start: time.Now()}
+	if trace.SpanFromContext(ctx).IsRecording() {
+		n := 0
+		if data.Batch != nil {
+			n = data.Batch.Len()
+		}
+		// No db.query.text even with db_statement on: a batch is many
+		// statements, and the span stands for the round trip.
+		ctx, st.span = p.t.tracer.Start(ctx, "pg."+pgBatchOp,
+			trace.WithSpanKind(trace.SpanKindClient),
+			trace.WithAttributes(
+				p.dbType,
+				attribute.String("db.system.name", "postgresql"),
+				attribute.String("db.operation.name", pgBatchOp),
+				attribute.Int("db.operation.batch.size", n),
+				attribute.String("resource.name", "pg."+pgBatchOp+" "+p.dbType.Value.AsString()),
+			),
+		)
+	}
+	return context.WithValue(ctx, pgBatchKey{}, st)
+}
+
+// TraceBatchQuery runs as each statement's result is read. Errors are
+// counted per statement, under the statement's own operation, as a lone
+// query's would be.
+func (p *pgTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	st, ok := ctx.Value(pgBatchKey{}).(*pgBatchState)
+	if !ok || data.Err == nil {
+		return
+	}
+	p.t.inst.dbQueryErrors.Add(ctx, 1, metric.WithAttributes(p.dbType,
+		attribute.String("db.operation.name", sqlOp(data.SQL)),
+		attribute.String("db.response.status_code", pgErrClass(data.Err))))
+	if st.err == nil {
+		st.err = data.Err
+	}
+}
+
+// TraceBatchEnd may be called twice for one batch (pgx calls it from
+// SendBatch on an early error, and again from Close), so it is idempotent.
+func (p *pgTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	st, ok := ctx.Value(pgBatchKey{}).(*pgBatchState)
+	if !ok || st.ended {
+		return
+	}
+	st.ended = true
+	err := st.err
+	if err == nil {
+		err = data.Err
+	}
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+		if st.span != nil {
+			code := pgErrClass(err)
+			st.span.SetAttributes(attribute.String("db.response.status_code", code))
+			st.span.SetStatus(codes.Error, code)
+		}
+	}
+	p.t.inst.dbQueryDuration.Record(ctx, ms(time.Since(st.start)), metric.WithAttributes(
+		p.dbType, attribute.String("db.operation.name", pgBatchOp), attribute.String("outcome", outcome)))
 	if st.span != nil {
 		st.span.End()
 	}

@@ -115,7 +115,7 @@ var rpcAccessClass = map[string]rpcClassification{
 	"kvCacheCheck": {
 		nodeData,
 		"TestKvChannelAclReadGate probes the version vector; gated through " +
-			"getCurrentDirVersion (§6 rows 11, 17)",
+			"queueDirVersion's reader (§6 rows 11, 17)",
 	},
 	"kvList": {
 		nodeData,
@@ -261,8 +261,8 @@ var queryAllowlist = map[string]allowedQueries{
 	"mLoadSmallFilesOrSymlinks": {1, "chokepoint: authorizes per row, and a denied row is simply left out of the result"},
 	"loadLargeFileMetadata":     {2, "chokepoint: authorizes before the role gate and before decoding the key box"},
 	"loadLargeFileReadRole":     {2, "chokepoint for getChunk, which has a file ID and no directory context"},
-	"getCurrentDirVersion":      {1, "chokepoint: version numbers are a probing side channel (§6 row 11)"},
-	"getCurrentDirentVersion":   {1, "no check of its own by design (§6 row 12): reached only from checkVersionVector, which calls getCurrentDirVersion on the enclosing dir first, so it inherits that gate"},
+	"queueDirVersion":           {1, "chokepoint: queues the dir lookup on checkVersionVector's batch, and the reader it returns authorizes the row before yielding its version; version numbers are a probing side channel (§6 row 11)"},
+	"queueDirentVersion":        {1, "no check of its own by design (§6 row 12): queued only by newVersionPlan, right after the enclosing dir's queueDirVersion, and checkVersionVector reads it only once that dir's reader has passed the ACL; for a denied dir it returns at once and br.Close discards the dirent result unread, so the SQL running early in the pipeline cannot shape the answer"},
 
 	// --- reads that run after a chokepoint authorized the caller ---
 	"BlobSQLStorage.Get": {1, "serves the ciphertext, and has no check of its own: reached only from getChunk, which calls loadLargeFileReadRole (ACL + read role) before it. If a second caller is ever added it must gate first -- that is what this entry is for"},
