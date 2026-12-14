@@ -39,6 +39,7 @@ var allowedTelemetryKeys = map[attribute.Key]bool{
 	"db.operation.name":       true,
 	"db.response.status_code": true,
 	"db.query.text":           true,
+	"db.operation.batch.size": true, // statements in one pgx.Batch
 	"db.tx.name":              true,
 	"db.tx.retries":           true,
 	"db.tx.attempt":           true,
@@ -381,6 +382,57 @@ func TestPgTracer(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, []string{"pg.SELECT", "pg.INSERT", "pg.acquire", "parent"}, names)
+
+	h.assertPrivate(t)
+}
+
+// A pgx.Batch is one round trip: one pg.BATCH span and one duration sample,
+// with a statement error counted under the statement's own operation.
+func TestPgTracerBatch(t *testing.T) {
+	h := newTelemetryHarness(t, false)
+	cfg := &pgxpool.Config{ConnConfig: &pgx.ConnConfig{}}
+	h.t.InstallPgTracer(cfg, DbTypeKVStore.ToString())
+	tr := cfg.ConnConfig.Tracer.(*pgTracer)
+
+	ctx, parent := h.t.tracer.Start(context.Background(), "parent")
+	var b pgx.Batch
+	b.Queue("SELECT version FROM dir WHERE dir_id=$1", secretMarker)
+	b.Queue("SELECT version FROM dirent WHERE dirent_id=$1", secretMarker)
+	b.Queue("SELECT root_node_version FROM root WHERE party_id=$1", secretMarker)
+
+	bc := tr.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: &b})
+	tr.TraceBatchQuery(bc, nil, pgx.TraceBatchQueryData{SQL: b.QueuedQueries[0].SQL})
+	pgErr := &pgconn.PgError{Code: "57014", Message: "canceled " + secretMarker}
+	tr.TraceBatchQuery(bc, nil, pgx.TraceBatchQueryData{SQL: b.QueuedQueries[1].SQL, Err: pgErr})
+	tr.TraceBatchQuery(bc, nil, pgx.TraceBatchQueryData{SQL: b.QueuedQueries[2].SQL, Err: pgErr})
+	tr.TraceBatchEnd(bc, nil, pgx.TraceBatchEndData{Err: pgErr})
+	// pgx may end a batch twice (SendBatch's early error, then Close).
+	tr.TraceBatchEnd(bc, nil, pgx.TraceBatchEndData{Err: pgErr})
+	parent.End()
+
+	sp := spanByName(t, h.spans.Ended(), "pg.BATCH")
+	require.Equal(t, int64(3), spanAttr(sp, "db.operation.batch.size").AsInt64())
+	require.Equal(t, "BATCH", spanAttr(sp, "db.operation.name").AsString())
+	require.Equal(t, codes.Error, sp.Status().Code)
+	require.Equal(t, "57014", spanAttr(sp, "db.response.status_code").AsString())
+	require.Len(t, h.spans.Ended(), 2)
+
+	rm := h.collect(t)
+	qd := findMetric(rm, "foks.db.query.duration")
+	require.NotNil(t, qd)
+	dps := qd.Data.(metricdata.Histogram[float64]).DataPoints
+	require.Len(t, dps, 1)
+	require.Equal(t, uint64(1), dps[0].Count)
+	op, _ := dps[0].Attributes.Value("db.operation.name")
+	require.Equal(t, "BATCH", op.AsString())
+
+	qe := findMetric(rm, "foks.db.query.errors")
+	require.NotNil(t, qe)
+	edps := qe.Data.(metricdata.Sum[int64]).DataPoints
+	require.Len(t, edps, 1)
+	require.Equal(t, int64(2), edps[0].Value)
+	eop, _ := edps[0].Attributes.Value("db.operation.name")
+	require.Equal(t, "SELECT", eop.AsString())
 
 	h.assertPrivate(t)
 }

@@ -440,7 +440,7 @@ This works because the precondition is already carried on writes.
 `putDirent` goes through `clientWithCacheCheck`, which sets
 `hdr.Precondition` from the client's version vector, and the server's
 `preamble` runs `checkVersionVector` on every request that carries a
-`KVReqHeader`. `getCurrentDirVersion` selects the *highest* dir version
+`KVReqHeader`. `queueDirVersion` selects the *highest* dir version
 (`ORDER BY version DESC LIMIT 1`), so during a rotation it returns the new one
 while the old row still exists — and `checkVersionVector` reports the
 directory stale (`v > d.Vers`) exactly where the foreign key would have let

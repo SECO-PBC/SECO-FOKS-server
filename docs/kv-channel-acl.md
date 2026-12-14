@@ -130,7 +130,7 @@ code looked like when this was written, and is still what fork `main` does.
 | `loadDirentByID` (`dirent.go:155`, gates on the parent dir) | yes |
 | small files / symlinks (`file.go:748`) | yes |
 | `getRoot` (`root.go:58`) | yes |
-| `getCurrentDirVersion` (`vv.go:44`) | yes |
+| `queueDirVersion` (`vv.go:33`; was `getCurrentDirVersion`) | yes |
 | **`loadLargeFileMetadata` (`file.go:548-614`)** | **none** |
 | **`getChunk` (`file.go:635`) → `BlobSQLStorage.Get` (`blob_sql_storage.go:21`)** | **none** |
 
@@ -368,8 +368,8 @@ tables for a caller and is not in this table is a bug.
 | 8 | `mkdir` (`dir.go:91`) | writes | write role | + ACL at creation (H3) |
 | 9 | `putSmallFileOrSymlink` (`file.go:96`) | writes | read role on the box | + ACL at creation (H3) |
 | 10 | `kvFileUploadInit` / `Chunk` (`file.go:325`) | writes | read role on md at init; **`Chunk` had no check of its own** | + ACL at creation (H3) for init, and in `assertUploading` for `Chunk` — that RPC names a file by ID with no directory in front of it, so a non-member who learned the ID could otherwise append to a tagged file mid-upload. The design does not rest on IDs being secret. |
-| 11 | `getCurrentDirVersion` (`vv.go:44`) | a version number | read role | + ACL — otherwise a non-member probes for a channel dir's existence and activity |
-| 12 | `getCurrentDirentVersion` (`vv.go:50`) | a version number | **none of its own** | **none needed.** Reached only from `checkVersionVector`, which calls `getCurrentDirVersion` on the enclosing dir first (`vv.go:112`). It inherits row 11's gate, so fixing 11 covers it. |
+| 11 | `queueDirVersion`'s reader (`vv.go:60`; was `getCurrentDirVersion`) | a version number | read role | + ACL — otherwise a non-member probes for a channel dir's existence and activity (same error, but not yet same timing: §6.1) |
+| 12 | `queueDirentVersion` (`vv.go:84`; was `getCurrentDirentVersion`) | a version number | **none of its own** | **none needed.** Queued only by `newVersionPlan`, behind the enclosing dir's `queueDirVersion`. All of a version vector's lookups go to postgres in one pipelined `pgx.Batch`, so the dirent's SQL may run before the dir's gate is evaluated, but `checkVersionVector` reads a dirent's result only after the dir's reader (row 11) has passed (`vv.go:252`); a denied dir returns at once and `br.Close` discards the unread dirent results. It inherits row 11's gate, so fixing 11 covers it. |
 | 13 | `getRoot` / `putRoot` (`root.go:58`, `:72`) | party root | read role / admin | none — the party root is never channel storage |
 | 14 | `lockCheckPerms` (`lock.go:16`), for `kvLockAcquire @15` / `kvLockRelease @16` | lock state | loads the parent dir, requires `role >= dir.WriteRole` | + ACL on the parent dir — one site |
 | 15 | `kvUsage @17` → `getUsage` (`usage.go:277`) | party-wide aggregate counts | **none** (no role check) | **none.** It returns one row of totals for the whole party with no per-node breakdown, so it discloses nothing about *which* channel holds what. See Q2. |
@@ -384,6 +384,36 @@ tables for a caller and is not in this table is a bug.
 `kvCacheCheck @13`→17, `kvList @14`→2, `kvLockAcquire @15`/`Release @16`→14,
 `kvUsage @17`→15, `selectVHost @18`→18. Anything added to that file without a
 row here is a bug, which §9.4 makes a build failure.
+
+### 6.1 Known gap: denial can be told from absence by timing — OPEN, accepted for now (2026-12-14)
+
+The rows above make a denied node and an absent node return the **same error**.
+They do not take the **same time**. A row whose `channel_id` is set costs a
+membership query to the realtime DB (`kvChannelMembershipUncached`, via
+`authorizeKVNodeRead`); an absent row returns on `pgx.ErrNoRows` with no further
+query, and an untagged row skips it too. So a team member outside a channel who
+repeats a probe for a guessed ID (most cheaply `kvCacheCheck`, row 11) and
+compares its latency with probes for random IDs can learn that a channel node
+**exists**, which is what row 11's ACL is there to hide. It learns nothing about
+contents, and IDs are random and not enumerable, so the prober needs a
+candidate ID from somewhere else first.
+
+Found by the xhigh review of SECO-FOKS-server #132; the gap predates it (the
+batching moves the queries into one round trip but not the realtime one).
+
+Ways to close it if we decide to, neither free:
+
+- **Decoy query:** run a membership probe on every "not found" too. Adds a
+  realtime-DB round trip to every miss, and untagged nodes still differ.
+- **Per-request preload (cleaner):** load the caller's channel IDs for this
+  team once per request into the existing per-request memo (`kvAclMemo`), so
+  every check is an in-memory lookup. To hide the timing it must run on every
+  request that could touch channel storage, tagged rows or not: about one
+  realtime query per KV request.
+
+Accepted for now because the realtime query is the only cost difference and
+the fix adds that query to every KV request. Revisit before channel storage
+holds anything whose mere existence is sensitive.
 
 ## 7. The four hard problems, solved
 
@@ -627,7 +657,7 @@ Q2, Q3 and Q5 do not block anything and can be settled while K2 is written.
 | ~~K0~~ | ~~§4 — the two missing large-file read checks~~ **Done**, as [#371](https://github.com/foks-proj/go-foks/pull/371), from `upstream/main`. | — |
 | ~~K0b~~ | ~~Carry #371 into this fork~~ **Done** — cherry-picked (§4.3) on `feat/kv-channel-acl`, tests green. | — |
 | K1 | ~~Decide Q1 and Q4~~ (decided, §10); patch `p1.sql` with its three-file registration; proto + `kvChannelMkRoot @200`; codegen. `KvChannelMkRoot` lands as a `NotImplementedError` stub so the tree compiles; its authorization is K2's chokepoint. | 1 day |
-| ~~K2~~ | **Done** (`server/kv-store/acl.go`). Read gate = `authorizeKVNodeRead` inside the five loaders every read funnels through (`loadDir`, `loadDirent`, `mLoadSmallFilesOrSymlinks`, `loadLargeFileMetadata`/`loadLargeFileReadRole`, `getCurrentDirVersion`), each masking a denial as its own missing-row answer, ahead of its role gate. Denials return `errKVNodeMasked`, a package sentinel, so infrastructure errors are never swallowed into "not found". The actor is the bearer token's signed member, carried by context from `auth()` — connections can be anonymous — and a team-as-member or remote member fails closed. `kvChannelMkRoot` landed here too (pulled from K3: its authorization IS the chokepoint's manage kind — ACL owner or team admin, channel private and of this team, dir already tagged; replays succeed, second roots refused). Read-gate tests exist now (`kv_channel_acl_test.go`), with tagged rows planted by SQL so the gate is pinned independently of K3; an 8-mutation matrix (each loader, the actor plumbing, the manage gate) fails exactly one probe each. Found and fixed in passing: `KvGetNode` on any absent small-file/symlink ID was a remotely triggered server panic (`loadSmallFileOrSymlink` returned a nil entry that `loadNode` dereferences) — upstream bug, see the tracker. | — |
+| ~~K2~~ | **Done** (`server/kv-store/acl.go`). Read gate = `authorizeKVNodeRead` inside the five loaders every read funnels through (`loadDir`, `loadDirent`, `mLoadSmallFilesOrSymlinks`, `loadLargeFileMetadata`/`loadLargeFileReadRole`, `getCurrentDirVersion` — now `queueDirVersion`'s reader), each masking a denial as its own missing-row answer, ahead of its role gate. Denials return `errKVNodeMasked`, a package sentinel, so infrastructure errors are never swallowed into "not found". The actor is the bearer token's signed member, carried by context from `auth()` — connections can be anonymous — and a team-as-member or remote member fails closed. `kvChannelMkRoot` landed here too (pulled from K3: its authorization IS the chokepoint's manage kind — ACL owner or team admin, channel private and of this team, dir already tagged; replays succeed, second roots refused). Read-gate tests exist now (`kv_channel_acl_test.go`), with tagged rows planted by SQL so the gate is pinned independently of K3; an 8-mutation matrix (each loader, the actor plumbing, the manage gate) fails exactly one probe each. Found and fixed in passing: `KvGetNode` on any absent small-file/symlink ID was a remotely triggered server panic (`loadSmallFileOrSymlink` returned a nil entry that `loadNode` dereferences) — upstream bug, see the tracker. | — |
 | ~~K3~~ | **Done.** Creation tagging on all three creation RPCs, gated by `authorizeKVNodeCreate` (membership, so H3 holds: a node is tagged at the instant it exists and a non-member cannot mint one). Containment enforced in `direntUpdater.checkContainment` on every link, both directions, with the registered root as the single crossing. `channel_kv_root` written by `kvChannelMkRoot` (shipped in K2). **H1 came out simpler than planned**: there is no rotation path in `server/kv-store` at all — `putDir` rejects any version but 1, and `channel_id` is written by exactly three INSERTs and never by an UPDATE — so the tag is immutable by construction rather than by copy-forward logic. `TestChannelTagIsWriteOnce` (no DB, runs in CI) fails the build if that stops being true, which is the message to whoever implements rotation. Both replay comparisons weigh the tag, so resending a creation cannot relabel a node. Eight-mutation matrix, each caught. | — |
 | ~~K4~~ | **Done**, alongside K2/K3 rather than after. `kv_channel_acl_test.go` (read gate, mkroot standing) and `kv_channel_create_test.go` (creation membership, orphan protection, containment both ways + root crossing, hardlink refusal, tag immutability on replay for both small files and directories). The K3 tests drive the raw RPCs: libkv does not carry a channel tag yet, and the wire is what the guarantee actually rests on. | — |
 | ~~K5~~ | **Done** (`server/kv-store/kv_inventory_test.go`), modelled on the realtime guard. Two halves: every KVStore RPC must be classified with a covering test, and every query against a protected table must sit in an allowlisted function **at a signed-off reference count** — the count is what catches a second query slipped into a function that is already full of this SQL. Protected tables include `channel_acl` and `channels`, because acl.go reads them across databases and a second path doing that on its own is as dangerous as an ungated node read. Four mutations checked: a new unguarded function, an extra query inside an allowlisted one, a new unclassified RPC, and a stale entry. Both halves have anti-vacuity floors, so a parser drift fails rather than passing silently. **Found while writing it:** `kvFileUploadChunk` reached the file by ID with no ACL check at all — fixed in `assertUploading`, the one place that path loads the row. | — |

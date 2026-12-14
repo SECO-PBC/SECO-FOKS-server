@@ -415,9 +415,16 @@ func (c *ClientConn) KvCacheCheck(
 	ctx context.Context,
 	arg rem.KVReqHeader,
 ) error {
+	// The precondition IS the whole request, and preamble has already
+	// checked it (arg is the header it checks), so there is nothing left to
+	// do. This used to run checkVersionVector a second time on the same
+	// vector, doubling the queries for no new answer: nothing happens between
+	// the two runs, and a write landing in between could only make the second
+	// run report staleness the first just missed -- which the client's next
+	// cache check finds anyway.
 	return c.preamble(ctx, arg,
-		func(m shared.MetaContext, db *pgxpool.Conn, pid proto.PartyID, role proto.Role) error {
-			return checkVersionVector(m, db, pid, role, arg.Precondition)
+		func(shared.MetaContext, *pgxpool.Conn, proto.PartyID, proto.Role) error {
+			return nil
 		})
 }
 
