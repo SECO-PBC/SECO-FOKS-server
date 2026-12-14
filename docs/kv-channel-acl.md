@@ -368,7 +368,7 @@ tables for a caller and is not in this table is a bug.
 | 8 | `mkdir` (`dir.go:91`) | writes | write role | + ACL at creation (H3) |
 | 9 | `putSmallFileOrSymlink` (`file.go:96`) | writes | read role on the box | + ACL at creation (H3) |
 | 10 | `kvFileUploadInit` / `Chunk` (`file.go:325`) | writes | read role on md at init; **`Chunk` had no check of its own** | + ACL at creation (H3) for init, and in `assertUploading` for `Chunk` — that RPC names a file by ID with no directory in front of it, so a non-member who learned the ID could otherwise append to a tagged file mid-upload. The design does not rest on IDs being secret. |
-| 11 | `queueDirVersion`'s reader (`vv.go:60`; was `getCurrentDirVersion`) | a version number | read role | + ACL — otherwise a non-member probes for a channel dir's existence and activity |
+| 11 | `queueDirVersion`'s reader (`vv.go:60`; was `getCurrentDirVersion`) | a version number | read role | + ACL — otherwise a non-member probes for a channel dir's existence and activity (same error, but not yet same timing: §6.1) |
 | 12 | `queueDirentVersion` (`vv.go:84`; was `getCurrentDirentVersion`) | a version number | **none of its own** | **none needed.** Queued only by `newVersionPlan`, behind the enclosing dir's `queueDirVersion`. All of a version vector's lookups go to postgres in one pipelined `pgx.Batch`, so the dirent's SQL may run before the dir's gate is evaluated, but `checkVersionVector` reads a dirent's result only after the dir's reader (row 11) has passed (`vv.go:252`); a denied dir returns at once and `br.Close` discards the unread dirent results. It inherits row 11's gate, so fixing 11 covers it. |
 | 13 | `getRoot` / `putRoot` (`root.go:58`, `:72`) | party root | read role / admin | none — the party root is never channel storage |
 | 14 | `lockCheckPerms` (`lock.go:16`), for `kvLockAcquire @15` / `kvLockRelease @16` | lock state | loads the parent dir, requires `role >= dir.WriteRole` | + ACL on the parent dir — one site |
@@ -384,6 +384,36 @@ tables for a caller and is not in this table is a bug.
 `kvCacheCheck @13`→17, `kvList @14`→2, `kvLockAcquire @15`/`Release @16`→14,
 `kvUsage @17`→15, `selectVHost @18`→18. Anything added to that file without a
 row here is a bug, which §9.4 makes a build failure.
+
+### 6.1 Known gap: denial can be told from absence by timing — OPEN, accepted for now (2026-12-14)
+
+The rows above make a denied node and an absent node return the **same error**.
+They do not take the **same time**. A row whose `channel_id` is set costs a
+membership query to the realtime DB (`kvChannelMembershipUncached`, via
+`authorizeKVNodeRead`); an absent row returns on `pgx.ErrNoRows` with no further
+query, and an untagged row skips it too. So a team member outside a channel who
+repeats a probe for a guessed ID (most cheaply `kvCacheCheck`, row 11) and
+compares its latency with probes for random IDs can learn that a channel node
+**exists**, which is what row 11's ACL is there to hide. It learns nothing about
+contents, and IDs are random and not enumerable, so the prober needs a
+candidate ID from somewhere else first.
+
+Found by the xhigh review of SECO-FOKS-server #132; the gap predates it (the
+batching moves the queries into one round trip but not the realtime one).
+
+Ways to close it if we decide to, neither free:
+
+- **Decoy query:** run a membership probe on every "not found" too. Adds a
+  realtime-DB round trip to every miss, and untagged nodes still differ.
+- **Per-request preload (cleaner):** load the caller's channel IDs for this
+  team once per request into the existing per-request memo (`kvAclMemo`), so
+  every check is an in-memory lookup. To hide the timing it must run on every
+  request that could touch channel storage, tagged rows or not: about one
+  realtime query per KV request.
+
+Accepted for now because the realtime query is the only cost difference and
+the fix adds that query to every KV request. Revisit before channel storage
+holds anything whose mere existence is sensitive.
 
 ## 7. The four hard problems, solved
 
