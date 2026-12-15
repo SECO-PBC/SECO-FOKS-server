@@ -2183,14 +2183,42 @@ func TestRTInboxPendingCount(t *testing.T) {
 // TestRTInboxRow: one channel's row, rendered alone, is the row LocalInbox
 // renders for it -- offline overlays (a pending read mark, queued sends)
 // included -- and a channel the inbox does not hold has none.
+//
+// Another member sends the messages: a send moves the sender's own read
+// pointer to it on the server, so messages of the viewer's own would leave
+// the synced pointer at 3 and the offline mark at 2 would never show.
 func TestRTInboxRow(t *testing.T) {
-	r := makeRTOutboxTestRig(t)
+	tew := testEnvBeta(t)
+	bluey := tew.NewTestUser(t) // team owner; the viewer
+	coco := tew.NewTestUser(t)  // sends the messages bluey has not read
+	tew.DirectDoubleMerklePokeInTest(t)
+	tm := tew.makeTeamForOwner(t, bluey)
+	tm.makeChanges(
+		t, tew.MetaContext(), bluey,
+		[]proto.MemberRole{
+			coco.toMemberRole(t, proto.DefaultRole, tm.hepks),
+		}, nil,
+	)
+	mb := librt.NewMetaContext(tew.NewClientMetaContextWithEracer(t, bluey))
+	mc := librt.NewMetaContext(tew.NewClientMetaContextWithEracer(t, coco))
+	minderCoco := librt.NewMinder(mc.G().ActiveUser())
+	r := &rtOutboxTestRig{
+		tew:    tew,
+		mb:     mb,
+		minder: librt.NewMinder(mb.G().ActiveUser()),
+		fqt:    tm.ToFQTeamParsed(t),
+	}
+	memberRW := proto.RolePairOpt{Read: &proto.DefaultRole, Write: &proto.DefaultRole}
+	_, err := r.minder.MakeChannel(mb, team.WrapNamedPtr(r.fqt),
+		proto.RTAppID_Chat, "foo", "the foo channel", memberRW)
+	require.NoError(t, err)
 
 	for _, b := range []string{"one", "two", "three"} {
-		_, err := r.send(t, b)
+		_, err := minderCoco.Send(mc, team.WrapNamedPtr(r.fqt), proto.RTAppID_Chat,
+			makeChannelSpecifierWithString("foo"), []byte(b))
 		require.NoError(t, err)
 	}
-	_, err := r.minder.SyncInbox(r.mb, proto.RTAppID_Chat)
+	_, err = r.minder.SyncInbox(r.mb, proto.RTAppID_Chat)
 	require.NoError(t, err)
 
 	r.minder.SetTestHooks(&librt.MinderTestHooks{
