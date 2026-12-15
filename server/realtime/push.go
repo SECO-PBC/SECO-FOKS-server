@@ -18,6 +18,14 @@ const (
 // namespacing hint, never trusted for anything beyond splitting a user's
 // own rows -- but it must at least parse as a device key). enabled=false
 // is the opt-out: the relay only targets enabled tokens.
+//
+// An opt-out changes the device's row only when it names the token the row
+// holds. There is one row per device, so a disable for a token the device
+// has since replaced would otherwise switch the new token off: SECO app
+// builds up to 2.17.x register a rotated token and then "retire" the old
+// one, which disabled every device whose APNs token changed. Such a disable
+// is a no-op, not an error, because the app treats unregister as
+// best-effort.
 func SetPushToken(m shared.MetaContext, arg rem.RtSetPushTokenArg) error {
 	platform, err := arg.Platform.ExportToDB()
 	if err != nil {
@@ -42,7 +50,8 @@ func SetPushToken(m shared.MetaContext, arg rem.RtSetPushTokenArg) error {
 		   (short_host_id, uid, device_verify_key, platform, token, enabled, ctime, mtime)
 		 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
 		 ON CONFLICT (short_host_id, uid, device_verify_key)
-		 DO UPDATE SET platform=$4, token=$5, enabled=$6, mtime=NOW()`,
+		 DO UPDATE SET platform=$4, token=$5, enabled=$6, mtime=NOW()
+		 WHERE $6 OR push_tokens.token=$5`,
 		m.ShortHostID(),
 		m.UID().ExportToDB(),
 		arg.DeviceKey.ExportToDB(),
