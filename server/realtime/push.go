@@ -7,6 +7,7 @@ import (
 	"github.com/foks-proj/go-foks/lib/core"
 	"github.com/foks-proj/go-foks/proto/rem"
 	"github.com/foks-proj/go-foks/server/shared"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -18,6 +19,17 @@ const (
 // namespacing hint, never trusted for anything beyond splitting a user's
 // own rows -- but it must at least parse as a device key). enabled=false
 // is the opt-out: the relay only targets enabled tokens.
+//
+// An opt-out changes the device's row only when it names the token the row
+// holds. There is one row per device, so a disable for a token the device
+// has since replaced would otherwise switch the new token off: SECO app
+// builds up to 2.17.x register a rotated token and then "retire" the old
+// one, which disabled every device whose APNs token changed. Such a disable
+// is a no-op, not an error, because the app treats unregister as
+// best-effort.
+//
+// A registration also disables the user's other rows holding the same token
+// (see below), so one phone gets one push per message.
 func SetPushToken(m shared.MetaContext, arg rem.RtSetPushTokenArg) error {
 	platform, err := arg.Platform.ExportToDB()
 	if err != nil {
@@ -36,19 +48,36 @@ func SetPushToken(m shared.MetaContext, arg rem.RtSetPushTokenArg) error {
 		return err
 	}
 	defer rtdb.Release()
-	_, err = rtdb.Exec(
-		m.Ctx(),
-		`INSERT INTO push_tokens
-		   (short_host_id, uid, device_verify_key, platform, token, enabled, ctime, mtime)
-		 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
-		 ON CONFLICT (short_host_id, uid, device_verify_key)
-		 DO UPDATE SET platform=$4, token=$5, enabled=$6, mtime=NOW()`,
-		m.ShortHostID(),
-		m.UID().ExportToDB(),
-		arg.DeviceKey.ExportToDB(),
-		platform,
-		[]byte(arg.Token),
-		arg.Enabled,
-	)
-	return err
+	uid := m.UID().ExportToDB()
+	token := []byte(arg.Token)
+	return shared.RetryTx2(m, rtdb, "realtime.SetPushToken",
+		func(m shared.MetaContext, tx pgx.Tx) (func(shared.MetaContext), error) {
+			_, err := tx.Exec(
+				m.Ctx(),
+				`INSERT INTO push_tokens
+				   (short_host_id, uid, device_verify_key, platform, token, enabled, ctime, mtime)
+				 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+				 ON CONFLICT (short_host_id, uid, device_verify_key)
+				 DO UPDATE SET platform=$4, token=$5, enabled=$6, mtime=NOW()
+				 WHERE $6 OR push_tokens.token=$5`,
+				m.ShortHostID(), uid, arg.DeviceKey.ExportToDB(), platform, token, arg.Enabled,
+			)
+			if err != nil || !arg.Enabled {
+				return nil, err
+			}
+			// The same token under another of the user's device keys is this
+			// phone's row from before a new device key (an account recovered
+			// on the same phone). Left enabled, the relay would push every
+			// message to the phone twice, and an opt-out would only reach the
+			// new row. Another user's row with this token (a second profile
+			// on the phone) is theirs and stays.
+			_, err = tx.Exec(
+				m.Ctx(),
+				`UPDATE push_tokens SET enabled=false, mtime=NOW()
+				 WHERE short_host_id=$1 AND uid=$2 AND token=$3
+				   AND device_verify_key<>$4 AND enabled`,
+				m.ShortHostID(), uid, token, arg.DeviceKey.ExportToDB(),
+			)
+			return nil, err
+		})
 }
