@@ -7,7 +7,8 @@ package realtime
 // team that the holder can read writes its push_outbox rows as 'held' instead
 // of 'queued'. The relay never claims a held row; only the holder decides it,
 // through ReleasePushes (queue, or delete) -- or the hold ends and every row it
-// kept back is released unfiltered.
+// kept back is released unfiltered. The holder sets the hold again and again
+// while it runs; one it stops renewing expires (holdsweep.go).
 //
 // The hold carries nothing but who holds it: the holder brings its own reasons
 // for keeping a member's push back, and the server never learns them.
@@ -200,8 +201,8 @@ func adminTx(
 	})
 }
 
-// SetPushHold places (or takes over) the team's push hold, with the caller as
-// holder.
+// SetPushHold places, renews or takes over the team's push hold, with the
+// caller as holder. ctime is when it was last set: what its lease counts from.
 func SetPushHold(m shared.MetaContext, arg rem.RtSetPushHoldArg) error {
 	return adminTx(m, arg.Team, arg.AppID, "realtime.SetPushHold",
 		func(m shared.MetaContext, tx pgx.Tx, appDB string) error {

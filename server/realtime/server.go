@@ -49,6 +49,13 @@ func (s *Server) Setup(m shared.MetaContext) error {
 	return nil
 }
 
+// RunBackgroundLoops starts the release of expired push holds (fork-only,
+// holdsweep.go).
+func (s *Server) RunBackgroundLoops(m shared.MetaContext, _ chan<- error) error {
+	go runHoldSweep(m)
+	return nil
+}
+
 func (c *ClientConn) RtNewChannel(ctx context.Context, arg rem.RtNewChannelArg) error {
 	m := shared.NewMetaContextConn(ctx, c)
 	err := MakeChannel(m, arg)

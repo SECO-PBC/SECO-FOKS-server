@@ -335,7 +335,9 @@ CREATE INDEX push_outbox_user_channel_idx ON push_outbox(short_host_id, uid, cha
  * push_holds (fork-only, p8): delegated push release. At most one per
  * (team, app). While the holder is an active team member, a send into any
  * channel of the team the holder can read writes 'held' push rows, which only
- * the holder decides. Placing/clearing needs team admin.
+ * the holder decides. Placing/clearing needs team admin. ctime is when the hold
+ * was last set: the holder renews it, and the realtime server releases what an
+ * expired one kept back (server/realtime/holdsweep.go).
  */
 CREATE TABLE push_holds (
     short_host_id SMALLINT NOT NULL,
