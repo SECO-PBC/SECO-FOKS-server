@@ -204,3 +204,6 @@ following "Restore drill" above:
   epoch 1527 with one signing key.
 - Exact row counts of the 19 largest tables were all slightly below
   staging's, consistent with the 40 minutes since the snapshot.
+- The Sunday check (`READ_CHECK_DAY`, `--read-data-subset=10%`) ran on
+  staging under the service's memory limits: it read back 10% of the
+  repository in 25 seconds and found no errors.
