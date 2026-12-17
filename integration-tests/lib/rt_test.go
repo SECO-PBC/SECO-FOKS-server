@@ -1677,6 +1677,117 @@ func TestRTSendIdempotentReplay(t *testing.T) {
 	require.Equal(t, "original", string(msgs[0].Body))
 }
 
+// TestRTSendRefusesPrevFromLostHistory simulates a server restored from a
+// backup older than a client's cache: the client's last-seen message is gone
+// from the server, so its next send points prev at a message the server does
+// not have. The server must refuse it (RTMsgOrderError) rather than store it,
+// since a stored message with such a prev makes every member's reads of the
+// channel fail. Both shapes are covered: prev at the seq the message would
+// get, and (once another member has re-grown the channel) prev at a seq the
+// server holds under a different msg_id.
+func TestRTSendRefusesPrevFromLostHistory(t *testing.T) {
+	tew := testEnvBeta(t)
+	bluey := tew.NewTestUser(t) // team owner; ends up with the stale cache
+	coco := tew.NewTestUser(t)  // ordinary member; never sees the lost message
+	tew.DirectDoubleMerklePokeInTest(t)
+	tm := tew.makeTeamForOwner(t, bluey)
+	m := tew.MetaContext()
+	tm.makeChanges(
+		t, m, bluey,
+		[]proto.MemberRole{
+			coco.toMemberRole(t, proto.DefaultRole, tm.hepks),
+		}, nil,
+	)
+
+	mb := librt.NewMetaContext(tew.NewClientMetaContextWithEracer(t, bluey))
+	minderBluey := librt.NewMinder(mb.G().ActiveUser())
+	mc := librt.NewMetaContext(tew.NewClientMetaContextWithEracer(t, coco))
+	minderCoco := librt.NewMinder(mc.G().ActiveUser())
+	fqt := tm.ToFQTeamParsed(t)
+	foo := makeChannelSpecifierWithString("foo")
+
+	memberRW := proto.RolePairOpt{Read: &proto.DefaultRole, Write: &proto.DefaultRole}
+	_, err := minderBluey.MakeChannel(mb, team.WrapNamedPtr(fqt),
+		proto.RTAppID_Chat, "foo", "the foo channel", memberRW)
+	require.NoError(t, err)
+
+	send := func(mm librt.MetaContext, d *librt.Minder, body string) (*rem.RTSendRes, error) {
+		return d.SendWithTestHooks(mm, team.WrapNamedPtr(fqt),
+			proto.RTAppID_Chat, foo, []byte(body), nil)
+	}
+	_, err = send(mb, minderBluey, "one")
+	require.NoError(t, err)
+	_, err = send(mc, minderCoco, "two")
+	require.NoError(t, err)
+	_, err = recents(mb, minderBluey, team.WrapNamedPtr(fqt), proto.RTAppID_Chat, foo, 0)
+	require.NoError(t, err)
+	var lostID proto.RTMsgID
+	err = core.RandomFill(lostID[:])
+	require.NoError(t, err)
+	lost, err := minderBluey.SendWithTestHooks(mb, team.WrapNamedPtr(fqt),
+		proto.RTAppID_Chat, foo, []byte("lost in the restore"),
+		&librt.SendTestHooks{MsgIDOverride: &lostID})
+	require.NoError(t, err)
+	require.Equal(t, proto.RTMsgSeq(3), lost.Seq)
+
+	// The restore: the server loses seq 3 and its channel head goes back to 2,
+	// while bluey's cache still holds seq 3.
+	rtdb, err := m.Db(shared.DbTypeRealTime)
+	require.NoError(t, err)
+	defer rtdb.Release()
+	var chid int64
+	err = rtdb.QueryRow(m.Ctx(),
+		`DELETE FROM messages_enc WHERE msg_id=$1 RETURNING channel_id`,
+		lostID.Bytes()).Scan(&chid)
+	require.NoError(t, err)
+	_, err = rtdb.Exec(m.Ctx(),
+		`UPDATE channels c SET last_msg_seq=e.seq, last_msg_id=e.msg_id,
+		   last_msg_type=e.typ, last_sender_no=e.sender_no, last_send_time=e.sent_at_time
+		 FROM messages_enc e
+		 WHERE c.short_host_id=$1 AND c.channel_id=$2
+		   AND e.short_host_id=c.short_host_id AND e.channel_id=c.channel_id AND e.seq=2`,
+		m.ShortHostID(), chid)
+	require.NoError(t, err)
+
+	countMsgs := func() int {
+		var n int
+		err := rtdb.QueryRow(m.Ctx(),
+			`SELECT COUNT(*) FROM messages_enc WHERE short_host_id=$1 AND channel_id=$2`,
+			m.ShortHostID(), chid).Scan(&n)
+		require.NoError(t, err)
+		return n
+	}
+
+	// Prev @3 for a message that would itself get seq 3.
+	_, err = send(mb, minderBluey, "stale prev, same seq")
+	var oe core.RTMsgOrderError
+	require.ErrorAs(t, err, &oe)
+	require.Equal(t, 2, countMsgs())
+
+	// Coco, whose cache matches the server, re-grows the channel to seq 3.
+	res, err := send(mc, minderCoco, "fresh")
+	require.NoError(t, err)
+	require.Equal(t, proto.RTMsgSeq(3), res.Seq)
+
+	// Prev @3 now exists on the server, but as a different message.
+	_, err = send(mb, minderBluey, "stale prev, other message")
+	require.ErrorAs(t, err, &oe)
+	require.Equal(t, 3, countMsgs())
+
+	// The channel stays readable for a member with a consistent cache.
+	msgs, err := recents(mc, minderCoco, team.WrapNamedPtr(fqt), proto.RTAppID_Chat, foo, 0)
+	require.NoError(t, err)
+	var bodies []string
+	for _, msg := range msgs {
+		bodies = append(bodies, string(msg.Body))
+	}
+	require.Contains(t, bodies, "fresh")
+	for _, b := range bodies {
+		require.NotContains(t, b, "stale prev")
+		require.NotEqual(t, "lost in the restore", b)
+	}
+}
+
 // rtOutboxTestRig is the shared setup for outbox tests: one user, one team,
 // one member-writable channel, plus a Minder wired for hook installation.
 type rtOutboxTestRig struct {

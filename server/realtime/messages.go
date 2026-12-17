@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"time"
@@ -479,6 +480,45 @@ func (s *messageSender) fanoutInboxVersions(
 	return err
 }
 
+// checkPrev refuses a send whose prev pointer contradicts this channel's
+// history: a prev_seq at or past the seq the message would get, or a prev
+// msg_id that is not the message the server holds at prev_seq. A prev may lag
+// the head (concurrent and queued sends do), but it must name a message the
+// server has. Only a client that saw a different history can break this, e.g.
+// one whose cache predates a restore from backup, and storing such a message
+// breaks the channel for every member: clients check prev pointers on read
+// (librt Minder.validateMetadata), so all reads fail from that message on.
+// The prev pointers are sealed into the message, so refusing is the only fix.
+func (s *messageSender) checkPrev(m shared.MetaContext, seq proto.RTMsgSeq) error {
+	md := s.arg.Md
+	if !md.PrevSeq.IsValid() {
+		return nil
+	}
+	if md.PrevSeq >= seq {
+		return core.RTMsgOrderError(
+			fmt.Sprintf("prev @%d is not before the next seq @%d", md.PrevSeq, seq))
+	}
+	var prevID []byte
+	err := s.tx.QueryRow(
+		m.Ctx(),
+		`SELECT msg_id FROM messages_enc
+		 WHERE short_host_id=$1 AND channel_id=$2 AND seq=$3`,
+		m.ShortHostID(),
+		s.channelID(),
+		md.PrevSeq.Int64(),
+	).Scan(&prevID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.RTMsgOrderError(fmt.Sprintf("no message at prev @%d", md.PrevSeq))
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(prevID, md.PrevID.Bytes()) {
+		return core.RTMsgOrderError(fmt.Sprintf("prev @%d is a different message", md.PrevSeq))
+	}
+	return nil
+}
+
 // msgIDExists reports whether this send's msg_id is already in messages_enc,
 // which means the caller is retrying a send whose ack it lost. The caller
 // then returns errMsgIDReplay so SendMessage resolves the replay.
@@ -536,6 +576,10 @@ func (s *messageSender) run(m shared.MetaContext) (*rem.RTSendRes, error) {
 			return nil, errMsgIDReplay
 		}
 		return nil, core.RTRaceError{Which: "messages"}
+	}
+	err = s.checkPrev(m, seq)
+	if err != nil {
+		return nil, err
 	}
 	im, done := tel.RTPhase(m, "insert")
 	senderNo, err := s.internSender(im)

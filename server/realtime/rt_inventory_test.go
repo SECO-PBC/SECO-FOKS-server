@@ -257,6 +257,12 @@ var queryAllowlist = map[string]allowedQueries{
 		"-- so the only data it ever returns is the caller's own message's seq and " +
 		"insert time, in a channel they are authorized to write to. A private " +
 		"channel's existence, location and contents stay hidden from a non-member"},
+	"messageSender.checkPrev": {1, "send path; runs in run() after lockChannel -> " +
+		"authorizeChannel(accessWrite) on the named channel. Reads one msg_id scoped to " +
+		"that channel and the seq the caller's own prev pointer names, compares it to " +
+		"the prev msg_id the caller sent, and returns only a payload-free " +
+		"RTMsgOrderError, so it tells a writer nothing about their channel beyond " +
+		"whether their own history matches it"},
 	"messageSender.internSender":  {2, "send path; runs after lockChannel -> authorizeChannel(accessWrite)"},
 	"messageSender.insertMessage": {2, "send path; runs after lockChannel -> authorizeChannel(accessWrite)"},
 	"messageSender.fanoutInboxVersions": {4, "send path; recipients are the channel's user_channels rows, " +
