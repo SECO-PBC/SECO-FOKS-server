@@ -153,6 +153,37 @@ catch a server rewriting history.
 - **Delete `/opt/foks/restore-<time>/`** once the server is confirmed good.
   It holds the server's keys, unencrypted.
 
+## Restore drill
+
+Every few months, restore the latest snapshot onto a throwaway server. It
+proves the bucket, the password in the password manager and the script all
+still work. Never drill on staging: the restore stops the stack and replaces
+its database.
+
+1. Create a Hetzner VM near the bucket (a cx23 in nbg1 costs about a cent an
+   hour), with Ubuntu 24.04 and an SSH key, and install `docker.io`,
+   `docker-compose-v2` and `restic`.
+2. Keep it quiet, since it gets staging's keys and certificates. Block new
+   inbound connections to containers:
+   `iptables -I DOCKER-USER -i eth0 -m conntrack --ctstate NEW -j DROP`.
+   The push relay doesn't run there, and the script drops queued pushes.
+3. Write `/opt/foks/backup.env` and `/opt/foks/restic-password` **from the
+   password manager**, not from staging. That checks the saved copy.
+4. Get the images: `docker login ghcr.io`, or stream them from staging with
+   `docker save ... | ssh <vm> docker load`.
+5. Restore without the Datadog agent, which would report as `env:staging`:
+   ```bash
+   set -a; . /opt/foks/backup.env; set +a
+   COMPOSE_FILE=docker-compose.yml:docker-compose.override.yml \
+     /opt/foks/backup/server-restore.sh latest --yes
+   ```
+6. Check it: every container running, the probe on 4430 serving the real
+   certificate, and exact `count(*)` of the largest tables a little behind
+   staging. `pg_stat_user_tables` reads 0 after a restore, since Postgres
+   statistics aren't in a base backup.
+7. Delete the VM. It holds the server's keys, the S3 key and the restic
+   password.
+
 ## Tested
 
 Run against the local restore drill, a copy of the stack, with restic 0.16.4
@@ -164,3 +195,15 @@ from Ubuntu 24.04:
   merkle epoch, one signing key, and two queued pushes dropped.
 - A client that had seen a newer epoch reported `server_diverged`. After
   the reset it loaded its account and memberships.
+
+Drilled against staging's own backup on 2026-12-17, on a fresh cx23 in nbg1,
+following "Restore drill" above:
+- `server-restore.sh latest --yes` took 43 seconds from the bucket to a
+  running stack: 1.9 GB basebackup, all patches already applied.
+- Every service came up. The probe served staging's certificate, merkle
+  epoch 1527 with one signing key.
+- Exact row counts of the 19 largest tables were all slightly below
+  staging's, consistent with the 40 minutes since the snapshot.
+- The Sunday check (`READ_CHECK_DAY`, `--read-data-subset=10%`) ran on
+  staging under the service's memory limits: it read back 10% of the
+  repository in 25 seconds and found no errors.

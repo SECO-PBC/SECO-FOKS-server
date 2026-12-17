@@ -26,6 +26,11 @@
 #                 (default /opt/foks/push-relay)
 #   SPOOL         scratch space for the basebackup (default /opt/foks/backups/spool)
 #   KEEP_DAILY, KEEP_WEEKLY  retention (default 7 and 4)
+#   READ_CHECK_DAY  ISO weekday (1 Monday .. 7 Sunday, UTC) on which the check
+#                   also downloads and decrypts READ_CHECK_SUBSET of the
+#                   repository's data (default 7 and 10%). Every night's check
+#                   reads only the index and structure; this catches data that
+#                   rotted in the bucket. Empty disables it.
 #
 # If .env has DD_API_KEY, the result goes to Datadog as an event tagged
 # `backup` and `backup_result:ok` or `backup_result:failed`, and as gauges for
@@ -44,6 +49,8 @@ EXTRA_PATHS="${EXTRA_PATHS-/opt/foks/push-relay}"
 SPOOL="${SPOOL:-/opt/foks/backups/spool}"
 KEEP_DAILY="${KEEP_DAILY:-7}"
 KEEP_WEEKLY="${KEEP_WEEKLY:-4}"
+READ_CHECK_DAY="${READ_CHECK_DAY-7}"
+READ_CHECK_SUBSET="${READ_CHECK_SUBSET:-10%}"
 ENV_FILE="${WORKDIR}/.env"
 
 log() { printf '[backup %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -158,7 +165,12 @@ SNAP=$(grep -o '"snapshot_id":"[^"]*"' <<<"$summary" | cut -d'"' -f4 | cut -c1-8
 log "restic forget (keep ${KEEP_DAILY} daily, ${KEEP_WEEKLY} weekly)"
 restic forget --tag foks --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --prune \
     || fail "restic forget failed"
-restic check || fail "restic check failed"
+if [ -n "$READ_CHECK_DAY" ] && [ "$(date -u +%u)" = "$READ_CHECK_DAY" ]; then
+    log "restic check, reading back ${READ_CHECK_SUBSET} of the data"
+    restic check --read-data-subset="$READ_CHECK_SUBSET" || fail "restic check (reading ${READ_CHECK_SUBSET} of the data) failed"
+else
+    restic check || fail "restic check failed"
+fi
 REPO_BYTES=$(restic stats --json --mode raw-data | grep -o '"total_size":[0-9]*' | cut -d: -f2)
 SNAPSHOTS=$(restic snapshots --json --tag foks | grep -o '"short_id"' | wc -l)
 
