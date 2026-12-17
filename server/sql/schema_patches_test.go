@@ -187,7 +187,13 @@ func TestBaseSchemaRecordsEveryPatch(t *testing.T) {
 // matching the literal is enough and a parser would be worse.
 var deployDBsRe = regexp.MustCompile(`(?m)^DBS=\(([^)]*)\)`)
 
-const deployScriptPath = "../../scripts/deploy/server-deploy.sh"
+// patchScriptPaths are the scripts that run patch-db on every database: the
+// deploy, and the restore of a backup, which patches the restored cluster with
+// the snapshot's own image.
+var patchScriptPaths = []string{
+	"../../scripts/deploy/server-deploy.sh",
+	"../../scripts/deploy/backup/server-restore.sh",
+}
 
 var (
 	// The script must still iterate DBS...
@@ -213,9 +219,15 @@ var (
 //
 // Needs no database: it reads the shell script and the embedded patch map.
 func TestDeployScriptPatchesEveryPatchedDB(t *testing.T) {
+	for _, path := range patchScriptPaths {
+		t.Run(filepath.Base(path), func(t *testing.T) { checkPatchScript(t, path) })
+	}
+}
+
+func checkPatchScript(t *testing.T, deployScriptPath string) {
 	raw, err := os.ReadFile(deployScriptPath)
 	if err != nil {
-		t.Fatalf("cannot read %s; if the deploy script moved, update deployScriptPath: %v",
+		t.Fatalf("cannot read %s; if the script moved, update patchScriptPaths: %v",
 			deployScriptPath, err)
 	}
 	m := deployDBsRe.FindSubmatch(raw)
