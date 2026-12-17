@@ -66,7 +66,7 @@ json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' 
 
 dd_event() { # dd_event <ok|failed> <title> <message>
     [ -n "$DD_API_KEY_VAL" ] || return 0
-    local status=success body resp
+    local status=ok body resp
     [ "$1" = ok ] || status=error
     body=$(printf '{"data":{"type":"event","attributes":{"category":"alert","title":"%s","message":"%s","tags":["backup","backup_result:%s","env:%s","service:foks-server"],"attributes":{"status":"%s","priority":"5"}}}}' \
         "$(json_str "$2")" "$(json_str "$3")" "$1" "$DD_ENV_VAL" "$status")
