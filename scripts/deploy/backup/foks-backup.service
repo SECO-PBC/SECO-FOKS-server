@@ -1,0 +1,21 @@
+# Nightly FOKS backup (scripts/deploy/backup/README.md).
+# Install: copy this and foks-backup.timer to /etc/systemd/system/, then
+# `systemctl daemon-reload && systemctl enable --now foks-backup.timer`.
+[Unit]
+Description=FOKS server backup (pg_basebackup + files -> restic)
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/foks/backup.env
+ExecStart=/opt/foks/backup/server-backup.sh
+# The staging host has 2 GB of RAM shared with Postgres and every FOKS
+# server. If the backup has to die for memory, it should be the one to die.
+Environment=GOGC=20
+MemoryHigh=300M
+MemoryMax=450M
+OOMScoreAdjust=500
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

@@ -152,6 +152,12 @@ One-time setup on the server, in `/opt/foks/workdir`:
 
 **Capacity:** the staging host has 2 vCPU and 2 GB RAM. The agent is capped at 512 MB and 0.5 CPU, but it still shares the box with the server, so compare benchmark runs with telemetry on and off.
 
+## Backups
+
+Staging is backed up nightly, encrypted, to Hetzner Object Storage, and can be
+restored from those backups. See [`backup/README.md`](backup/README.md) for
+setup, the restore, and what to tell users after one.
+
 ## What lives where
 
 | File                                     | Role                                  |
@@ -160,3 +166,4 @@ One-time setup on the server, in `/opt/foks/workdir`:
 | `scripts/deploy/server-deploy.sh`        | Server: pull, migrate, restart, check |
 | `server/foks-tool/patch_db.go` (`--yes`) | Non-interactive migration confirmation |
 | `scripts/deploy/datadog/`                | Datadog Agent sidecar + Postgres DBM setup (telemetry) |
+| `scripts/deploy/backup/`                 | Nightly backup (restic) + restore, systemd units |

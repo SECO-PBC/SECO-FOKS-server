@@ -95,6 +95,19 @@ jobs:
           ssh -i ~/.ssh/deploy "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
             "chmod +x /opt/foks/deploy.sh"
 
+      # The nightly backup and its restore (scripts/deploy/backup/README.md).
+      # Shipped on every deploy so they follow main; the systemd units and
+      # credentials are installed once, by hand.
+      - name: Upload backup scripts
+        run: |
+          ssh -i ~/.ssh/deploy "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+            "mkdir -p /opt/foks/backup"
+          scp -i ~/.ssh/deploy -o StrictHostKeyChecking=yes \
+            scripts/deploy/backup/server-backup.sh scripts/deploy/backup/server-restore.sh \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/opt/foks/backup/"
+          ssh -i ~/.ssh/deploy "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+            "chmod +x /opt/foks/backup/server-backup.sh /opt/foks/backup/server-restore.sh"
+
       - name: Deploy to Hetzner
         run: |
           ssh -i ~/.ssh/deploy "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
