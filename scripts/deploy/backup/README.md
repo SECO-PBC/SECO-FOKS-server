@@ -10,7 +10,7 @@ foks-backup.timer (10:30 UTC)
 server-backup.sh ─ pg_basebackup (one cluster snapshot) + workdir + push relay
        │           ─ restic: encrypt here, deduplicate, upload
        ▼           ─ forget --keep-daily 7 --keep-weekly 4 --prune, check
-Hetzner Object Storage bucket                     ─ Datadog event backup_result:ok|failed
+Hetzner Object Storage bucket                     ─ Datadog: event + foks.backup.* gauges
 ```
 
 | File | Role |
@@ -82,10 +82,23 @@ drill, a second nightly backup added 1.1 MiB to the repository.
    journalctl -u foks-backup.service -e   # ends with "backup ok: snapshot <id>"
    systemctl enable --now foks-backup.timer
    ```
-6. **Monitor.** In Datadog, add an event monitor that alerts when no event
-   with `tags:backup backup_result:ok env:staging` arrives in 26 hours. A
-   `backup_result:failed` event says why. The monitor also catches a timer
-   that stopped running, which no failure event would show.
+6. **Datadog.** Each run sends one point per gauge, tagged `env` and
+   `service:foks-server`:
+
+   | Metric | Value |
+   |---|---|
+   | `foks.backup.success` | 1, or 0 for a failed run |
+   | `foks.backup.duration_seconds` | how long the run took |
+   | `foks.backup.basebackup_bytes` | size of the cluster snapshot |
+   | `foks.backup.added_bytes` | new data restic uploaded after deduplication |
+   | `foks.backup.repo_bytes` | the repository's stored size |
+   | `foks.backup.snapshots` | snapshots kept |
+
+   It also sends an event, `backup_result:ok` or `backup_result:failed`. The
+   failed event carries the reason. The "FOKS backups" dashboard shows all
+   of it. The "FOKS staging backup failed or missing" monitor alerts when
+   `foks.backup.success` is 0, or when it sends nothing for 26 hours, which
+   also catches a timer that stopped running.
 
 The service caps the backup at 450 MB of memory and makes it the process the
 kernel kills first. The host has 2 GB, shared with Postgres and every FOKS

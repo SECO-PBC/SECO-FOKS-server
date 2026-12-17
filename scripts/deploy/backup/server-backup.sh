@@ -28,8 +28,11 @@
 #   KEEP_DAILY, KEEP_WEEKLY  retention (default 7 and 4)
 #
 # If .env has DD_API_KEY, the result goes to Datadog as an event tagged
-# `backup` and `backup_result:ok` or `backup_result:failed`. A monitor on the
-# absence of `backup_result:ok` is what catches a backup that stopped running.
+# `backup` and `backup_result:ok` or `backup_result:failed`, and as gauges for
+# the backup dashboard: foks.backup.success (1 or 0), .duration_seconds,
+# .basebackup_bytes, .added_bytes (new data restic uploaded), .repo_bytes and
+# .snapshots. The monitor on foks.backup.success alerts on a failure and on no
+# data, which is what catches a backup that stopped running.
 
 set -euo pipefail
 
@@ -78,11 +81,35 @@ dd_event() { # dd_event <ok|failed> <title> <message>
     fi
 }
 
+# dd_metrics <1|0>: one point per gauge whose value this run got to measure.
+START=$(date +%s)
+BASE_BYTES=""; ADDED_BYTES=""; REPO_BYTES=""; SNAPSHOTS=""
+dd_metrics() {
+    [ -n "$DD_API_KEY_VAL" ] || return 0
+    local now series="" name val resp
+    now=$(date +%s)
+    for pair in "success:$1" "duration_seconds:$((now - START))" "basebackup_bytes:$BASE_BYTES" \
+                "added_bytes:$ADDED_BYTES" "repo_bytes:$REPO_BYTES" "snapshots:$SNAPSHOTS"; do
+        name=${pair%%:*}; val=${pair#*:}
+        [ -n "$val" ] || continue
+        series+="${series:+,}{\"metric\":\"foks.backup.${name}\",\"type\":3,\"points\":[{\"timestamp\":${now},\"value\":${val}}],\"tags\":[\"env:${DD_ENV_VAL}\",\"service:foks-server\"]}"
+    done
+    resp=$(curl -sS --max-time 10 -w '\nHTTP %{http_code}' -X POST "https://api.${DD_SITE_VAL}/api/v2/series" \
+        -H @<(printf 'DD-API-KEY: %s\n' "$DD_API_KEY_VAL") -H "Content-Type: application/json" \
+        -d "{\"series\":[${series}]}" 2>&1) || true
+    if grep -qE '^HTTP 2[0-9][0-9]$' <<<"$(tail -1 <<<"$resp")"; then
+        log "datadog metrics sent"
+    else
+        log "warning: could not send datadog metrics: $(printf '%s' "$resp" | tr '\n' ' ' | cut -c1-300)"
+    fi
+}
+
 DONE=0
 on_exit() {
     local rc=$?
     rm -rf "$SPOOL"
     if [ "$DONE" -ne 1 ]; then
+        dd_metrics 0
         dd_event failed "Backup failed: foks-server (${DD_ENV_VAL})" \
             "${FAIL_REASON:-backup script exited with code $rc}"
     fi
@@ -115,6 +142,7 @@ tar tf "$SPOOL/base.tar" backup_label >/dev/null 2>&1 || fail "basebackup has no
     echo "postgres_image=$(docker inspect -f '{{.Config.Image}}' "$PG")"
     echo "volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$PG")"
 } > "$SPOOL/meta.txt"
+BASE_BYTES=$(stat -c %s "$SPOOL/base.tar")
 log "basebackup: $(du -h "$SPOOL/base.tar" | cut -f1)"
 
 # ---------------------------------------------------------------------------
@@ -122,14 +150,19 @@ log "basebackup: $(du -h "$SPOOL/base.tar" | cut -f1)"
 # ---------------------------------------------------------------------------
 log "restic backup"
 # shellcheck disable=SC2086 # EXTRA_PATHS is a space-separated list
-restic backup --tag foks --exclude "$WORKDIR/tmp" "$SPOOL" "$WORKDIR" $EXTRA_PATHS \
-    || fail "restic backup failed"
+restic backup --json --tag foks --exclude "$WORKDIR/tmp" "$SPOOL" "$WORKDIR" $EXTRA_PATHS \
+    > "$SPOOL.restic.json" || fail "restic backup failed"
+summary=$(grep '"message_type":"summary"' "$SPOOL.restic.json" | tail -1); rm -f "$SPOOL.restic.json"
+ADDED_BYTES=$(grep -o '"data_added":[0-9]*' <<<"$summary" | cut -d: -f2)
+SNAP=$(grep -o '"snapshot_id":"[^"]*"' <<<"$summary" | cut -d'"' -f4 | cut -c1-8)
 log "restic forget (keep ${KEEP_DAILY} daily, ${KEEP_WEEKLY} weekly)"
 restic forget --tag foks --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --prune \
     || fail "restic forget failed"
 restic check || fail "restic check failed"
+REPO_BYTES=$(restic stats --json --mode raw-data | grep -o '"total_size":[0-9]*' | cut -d: -f2)
+SNAPSHOTS=$(restic snapshots --json --tag foks | grep -o '"short_id"' | wc -l)
 
-SNAP=$(restic snapshots --tag foks --latest 1 --json | grep -o '"short_id":"[^"]*"' | tail -1 | cut -d'"' -f4)
-log "backup ok: snapshot ${SNAP}"
+log "backup ok: snapshot ${SNAP}, added ${ADDED_BYTES} bytes, repository ${REPO_BYTES} bytes in ${SNAPSHOTS} snapshots"
 DONE=1
+dd_metrics 1
 dd_event ok "Backup finished: foks-server (${DD_ENV_VAL})" "restic snapshot ${SNAP}"
