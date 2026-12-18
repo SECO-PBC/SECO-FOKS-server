@@ -235,6 +235,9 @@ var queryAllowlist = map[string]allowedQueries{
 	"releaseTeamHeld": {1, "push hold end (pushhold.go): selects only channel ids of the " +
 		"hold's own team to re-queue content-free push rows; returns nothing to any caller. " +
 		"Reached from ClearPushHold (team admin) or a send whose authorizeChannel passed"},
+	"ReleaseExpiredHolds": {1, "push hold expiry (holdsweep.go): a background sweep, reached by " +
+		"no RPC; joins channels only to match a push row to its team's hold, re-queues " +
+		"content-free push rows and returns a count to the server's own log"},
 	"NotifyMembers": {1, "push notify (pushhold.go): inside holderTx, after " +
 		"authorizeChannel(accessRead) on the channel and the holder check; inserts a push row " +
 		"only for a uid that holds a delivery row AND clears the read role AND, for a private " +

@@ -5,8 +5,8 @@
 //   - under a hold, a send into a channel the holder can read queues nothing:
 //     its rows are 'held';
 //   - only the holder decides held rows (release keeps, drops, coalesces);
-//   - when the hold ends (cleared, holder revoked, holder gone) what it held
-//     is released rather than stranded.
+//   - when the hold ends (cleared, holder revoked, holder gone) or its holder
+//     stops renewing it, what it held is released rather than stranded.
 package lib
 
 import (
@@ -17,6 +17,7 @@ import (
 	"github.com/foks-proj/go-foks/proto/lcl"
 	proto "github.com/foks-proj/go-foks/proto/lib"
 	"github.com/foks-proj/go-foks/proto/rem"
+	"github.com/foks-proj/go-foks/server/realtime"
 	"github.com/foks-proj/go-foks/server/shared"
 	"github.com/stretchr/testify/require"
 )
@@ -303,4 +304,153 @@ func TestPushReleaseDaemonCallOrder(t *testing.T) {
 	require.Equal(t, []int64{s10.Int64()}, sc.queuedSeqs(t, ch, dan))
 	require.Equal(t, map[string]int{"queued": 1, "held": 2}, sc.pushRowsByStatus(t, ch, dan))
 	_ = s11
+}
+
+// ---- expiry (server/realtime/holdsweep.go) ----
+//
+// These assert on rows, never on the sweep's count: the test server runs the
+// sweep loop too, and may release an expired hold's rows first.
+
+// expireHold makes the team's hold look last set six minutes ago.
+func (s *privScene) expireHold(t *testing.T) {
+	m := s.tew.MetaContext()
+	db, err := m.Db(shared.DbTypeRealTime)
+	require.NoError(t, err)
+	defer db.Release()
+	tag, err := db.Exec(m.Ctx(),
+		`UPDATE push_holds SET ctime = NOW() - INTERVAL '6 minutes'
+		 WHERE short_host_id=$1 AND team_id=$2`,
+		m.ShortHostID(), s.teamID.ExportToDB())
+	require.NoError(t, err)
+	require.Equal(t, int64(1), tag.RowsAffected())
+}
+
+func (s *privScene) sweepHolds(t *testing.T) {
+	_, err := realtime.ReleaseExpiredHolds(s.tew.MetaContext())
+	require.NoError(t, err)
+}
+
+func TestPushHoldExpiryReleasesEveryRow(t *testing.T) {
+	sc := setupPrivScene(t, true)
+	ch := sc.makeChannelWithOpts(t, sc.bob, librt.MakeChannelOpts{})
+	sc.setHold(t, sc.dara)
+	s1 := sc.sendSeq(t, sc.bob, ch, "one")
+	s2 := sc.sendSeq(t, sc.bob, ch, "two")
+
+	sc.sweepHolds(t)
+	require.Equal(t, held(2), sc.pushRowsByStatus(t, ch, sc.cleo), "a live hold keeps its rows")
+
+	sc.expireHold(t)
+	sc.sweepHolds(t)
+	for _, a := range []*privActor{sc.alice, sc.cleo, sc.dara, sc.eddie} {
+		require.Equal(t, []int64{s1.Int64(), s2.Int64()}, sc.queuedSeqs(t, ch, a),
+			"each message is its own push")
+	}
+	require.Equal(t, 1, sc.holdCount(t), "the hold stays, for its holder to renew")
+
+	sc.sweepHolds(t)
+	require.Equal(t, queued(2), sc.pushRowsByStatus(t, ch, sc.cleo))
+}
+
+// Only held rows move, and only those without a live hold of their own team.
+func TestPushHoldExpiryTouchesNothingElse(t *testing.T) {
+	gone := setupPrivScene(t, true)
+	live := setupPrivScene(t, true)
+	goneCh := gone.makeChannelWithOpts(t, gone.bob, librt.MakeChannelOpts{})
+	liveCh := live.makeChannelWithOpts(t, live.bob, librt.MakeChannelOpts{})
+	gone.setHold(t, gone.dara)
+	live.setHold(t, live.dara)
+	live.sendSeq(t, live.bob, liveCh, "held by a live hold")
+
+	m := gone.tew.MetaContext()
+	db, err := m.Db(shared.DbTypeRealTime)
+	require.NoError(t, err)
+	defer db.Release()
+	for _, st := range []string{"sending", "done", "failed"} {
+		s := gone.sendSeq(t, gone.bob, goneCh, st)
+		_, err = db.Exec(m.Ctx(),
+			`UPDATE push_outbox SET status=$4::push_status
+			 WHERE short_host_id=$1 AND channel_id=$2 AND seq=$3`,
+			m.ShortHostID(), goneCh.Short().Int64(), s.Int64(), st)
+		require.NoError(t, err)
+	}
+	gone.sendSeq(t, gone.bob, goneCh, "held")
+	gone.expireHold(t)
+
+	gone.sweepHolds(t)
+	require.Equal(t, map[string]int{"sending": 1, "done": 1, "failed": 1, "queued": 1},
+		gone.pushRowsByStatus(t, goneCh, gone.cleo))
+	require.Equal(t, held(1), live.pushRowsByStatus(t, liveCh, live.cleo),
+		"another team's expired hold releases nothing here")
+}
+
+// A send that read the hold just before another transaction cleared it leaves
+// a held row with no hold and nobody to decide it.
+func TestPushHoldSweepFreesARowWithoutAHold(t *testing.T) {
+	sc := setupPrivScene(t, true)
+	ch := sc.makeChannelWithOpts(t, sc.bob, librt.MakeChannelOpts{})
+	sc.setHold(t, sc.dara)
+	sc.sendSeq(t, sc.bob, ch, "stranded")
+	m := sc.tew.MetaContext()
+	db, err := m.Db(shared.DbTypeRealTime)
+	require.NoError(t, err)
+	defer db.Release()
+	_, err = db.Exec(m.Ctx(), `DELETE FROM push_holds WHERE short_host_id=$1 AND team_id=$2`,
+		m.ShortHostID(), sc.teamID.ExportToDB())
+	require.NoError(t, err)
+
+	sc.sweepHolds(t)
+	require.Equal(t, queued(1), sc.pushRowsByStatus(t, ch, sc.cleo))
+}
+
+func TestPushHoldSweepSkipsALockedRow(t *testing.T) {
+	sc := setupPrivScene(t, true)
+	ch := sc.makeChannelWithOpts(t, sc.bob, librt.MakeChannelOpts{})
+	sc.setHold(t, sc.dara)
+	sc.sendSeq(t, sc.bob, ch, "being decided")
+	sc.expireHold(t)
+
+	m := sc.tew.MetaContext()
+	db, err := m.Db(shared.DbTypeRealTime)
+	require.NoError(t, err)
+	defer db.Release()
+	tx, err := db.Begin(m.Ctx())
+	require.NoError(t, err)
+	_, err = tx.Exec(m.Ctx(),
+		`SELECT 1 FROM push_outbox WHERE short_host_id=$1 AND channel_id=$2 AND uid=$3 FOR UPDATE`,
+		m.ShortHostID(), ch.Short().Int64(), sc.cleo.u.uid.ExportToDB())
+	require.NoError(t, err)
+
+	sc.sweepHolds(t) // must not wait for the lock
+	require.Equal(t, held(1), sc.pushRowsByStatus(t, ch, sc.cleo))
+	require.Equal(t, queued(1), sc.pushRowsByStatus(t, ch, sc.eddie))
+
+	require.NoError(t, tx.Rollback(m.Ctx()))
+	sc.sweepHolds(t)
+	require.Equal(t, queued(1), sc.pushRowsByStatus(t, ch, sc.cleo))
+}
+
+// The holder is down, then back: each message pushes once.
+func TestPushHoldHolderDownThenBack(t *testing.T) {
+	sc := setupPrivScene(t, true)
+	ch := sc.makeChannelWithOpts(t, sc.bob, librt.MakeChannelOpts{})
+	sc.setHold(t, sc.dara)
+	s1 := sc.sendSeq(t, sc.bob, ch, "before the expiry")
+	sc.expireHold(t)
+	sc.sweepHolds(t)
+
+	s2 := sc.sendSeq(t, sc.bob, ch, "after the expiry")
+	sc.sweepHolds(t)
+	require.Equal(t, []int64{s1.Int64(), s2.Int64()}, sc.queuedSeqs(t, ch, sc.cleo))
+
+	sc.setHold(t, sc.dara) // back: the hold is live again
+	s3 := sc.sendSeq(t, sc.bob, ch, "held again")
+	sc.sweepHolds(t)
+	require.Equal(t, map[string]int{"queued": 2, "held": 1}, sc.pushRowsByStatus(t, ch, sc.cleo))
+
+	// It decides everything since its cursor, what went out included.
+	require.NoError(t, sc.dara.minder.ReleasePushes(sc.dara.m, ch, s3, nil,
+		[]rem.RTPushDrop{{Uid: sc.cleo.u.uid, Seq: s1}}))
+	require.Equal(t, []int64{s1.Int64(), s2.Int64(), s3.Int64()}, sc.queuedSeqs(t, ch, sc.cleo),
+		"one push per message: a decision never touches one that went out")
 }
