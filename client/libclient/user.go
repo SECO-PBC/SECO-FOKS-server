@@ -709,7 +709,7 @@ func (g *GlobalContext) ActiveUserClientCert(ctx context.Context) (*tls.Certific
 }
 
 func (c *UserContext) ClientCert(m MetaContext) (*tls.Certificate, error) {
-	c.Lock()
+	c.lockTimed(m)
 	defer c.Unlock()
 	return c.clientCertLocked(m)
 }
@@ -1055,8 +1055,18 @@ func (c *UserContext) fetchClientCertChainFromServer(
 	return certChain, nil
 }
 
-func (c *UserContext) UserGCli(m MetaContext) (*core.RpcClient, error) {
+// lockTimed takes c's lock for m's operation, timing the wait
+// (core.StageUserLockWait). The first caller after a start makes the user's
+// RPC client under this lock, which can mean fetching its certificate chain
+// from the server, so the other first calls queue behind it.
+func (c *UserContext) lockTimed(m MetaContext) {
+	waited := core.TimeStage(m.Ctx(), core.StageUserLockWait)
 	c.Lock()
+	waited()
+}
+
+func (c *UserContext) UserGCli(m MetaContext) (*core.RpcClient, error) {
+	c.lockTimed(m)
 	defer c.Unlock()
 
 	// Keep the client unless the memoized certificate has changed under it
@@ -1068,6 +1078,9 @@ func (c *UserContext) UserGCli(m MetaContext) (*core.RpcClient, error) {
 			return c.userGCli.gcli, nil
 		}
 	}
+
+	made := core.TimeStage(m.Ctx(), core.StageUserClientMake)
+	defer made()
 
 	cert, err := c.clientCertLocked(m)
 	if err != nil {

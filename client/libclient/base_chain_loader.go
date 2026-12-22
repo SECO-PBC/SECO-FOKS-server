@@ -329,9 +329,11 @@ func (b *BaseChainLoader) runMany(m MetaContext, runOnce func(m MetaContext) err
 			// the rest of the backoff after its deadline had passed. The
 			// context error is a transport error, so the caller's offline
 			// fallbacks take over instead of seeing a retry-exhausted race.
+			waited := core.TimeStage(m.Ctx(), core.StageChainRetryWait)
 			timer := time.NewTimer(wait)
 			select {
 			case <-timer.C:
+				waited()
 			case <-m.Ctx().Done():
 				timer.Stop()
 				return m.Ctx().Err()

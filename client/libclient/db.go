@@ -51,6 +51,20 @@ type DB struct {
 	which    DbType
 }
 
+// lockFor takes d's mutex for one access by ctx's operation, timing the wait
+// for it and the hold (core.StageDBWait, core.StageDBHeld): every access to a
+// database queues on this one mutex. Returns the unlock.
+func (d *DB) lockFor(ctx context.Context) func() {
+	waited := core.TimeStage(ctx, core.StageDBWait)
+	d.Lock()
+	waited()
+	held := core.TimeStage(ctx, core.StageDBHeld)
+	return func() {
+		d.Unlock()
+		held()
+	}
+}
+
 func NewDBs() *DBs {
 	return &DBs{
 		dbs: make(map[DbType](*DB)),
@@ -321,8 +335,7 @@ func (d *DB) GetGlobalKV(
 ) (proto.Time, error) {
 	var zed proto.Time
 
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(ctx)()
 
 	q := `SELECT val,mtime FROM global_kv WHERE key=$1`
 	args := []any{string(key)}
@@ -394,8 +407,7 @@ func (d *DB) GetGlobalSet(
 ) ([]rawSetItem, error) {
 	var ret []rawSetItem
 
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(ctx)()
 
 	q := `SELECT val,ctime FROM global_set WHERE key=$1`
 	args := []any{string(key)}
@@ -431,8 +443,7 @@ func (g *GlobalContext) DbGetCounter(
 	if err != nil {
 		return c, t, err
 	}
-	db.Lock()
-	defer db.Unlock()
+	defer db.lockFor(ctx)()
 
 	if scope == nil {
 		return c, t, core.InternalError("scope is nil")
@@ -488,8 +499,7 @@ func (d *DB) Get(
 	gkey any,
 ) (proto.Time, error) {
 	var zed proto.Time
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 
 	key, err := core.NewDbKey(gkey)
 	if err != nil {
@@ -576,8 +586,7 @@ func NewDBRange[
 	typ lcl.DataType,
 	gkey any,
 ) (*DBRange[T, PT], error) {
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 
 	key, err := core.NewDbKey(gkey)
 	if err != nil {
@@ -620,8 +629,7 @@ func (r *DBRange[T, TP]) Get(
 	[]int64,
 	error,
 ) {
-	r.db.Lock()
-	defer r.db.Unlock()
+	defer r.db.lockFor(m.Ctx())()
 
 	var lo, hi int64
 	var ord string
@@ -717,8 +725,7 @@ func (r *DBRange[T, TP]) idxFunc(
 	error,
 ) {
 	var zed int64
-	r.db.Lock()
-	defer r.db.Unlock()
+	defer r.db.lockFor(m.Ctx())()
 
 	q := fmt.Sprintf("SELECT %s(idx) FROM reanged data WHERE scope_id=$1 AND typ=$2 AND key=$3", f)
 	args := []any{int(r.scope), r.typ, r.key.ExportToDB()}
@@ -793,8 +800,7 @@ func (d *DB) Put(m MetaContext, row PutArg) error {
 }
 
 func (d *DB) PutTx(m MetaContext, rows []PutArg) error {
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 
 	ctx := m.Ctx()
 	var err error
@@ -963,8 +969,7 @@ func (d *DB) PutTx(m MetaContext, rows []PutArg) error {
 }
 
 func (d *DB) DeleteFromGlobalSet(m MetaContext, key core.KVKey, h proto.StdHash) error {
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 	q := `DELETE FROM global_set WHERE key=$1 AND hash=$2`
 	args := []any{string(key), h[:]}
 	err := RetryTx(m, d.db, "DeleteGlobalFromGlobalSet", func(m MetaContext, tx *sql.Tx) error {
@@ -978,8 +983,7 @@ func (d *DB) DeleteFromGlobalSet(m MetaContext, key core.KVKey, h proto.StdHash)
 }
 
 func (d *DB) DeleteGlobalKV(m MetaContext, key core.KVKey) error {
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 	q := `DELETE FROM global_kv WHERE key=$1`
 	args := []any{string(key)}
 	err := RetryTx(m, d.db, "DeleteGlobalKV", func(m MetaContext, tx *sql.Tx) error {
@@ -1010,8 +1014,7 @@ func (d *DB) deleteOfType(m MetaContext, scope Scoper, typ lcl.DataType, modifie
 		return core.InternalError("scope is nil")
 	}
 	ctx := m.Ctx()
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 
 	scopeID, err := d.getScopeID(ctx, scope)
 	if err != nil {
@@ -1031,8 +1034,7 @@ func (d *DB) deleteOfType(m MetaContext, scope Scoper, typ lcl.DataType, modifie
 
 func (d *DB) Delete(m MetaContext, scope Scoper, typ lcl.DataType, gkey any) error {
 	ctx := m.Ctx()
-	d.Lock()
-	defer d.Unlock()
+	defer d.lockFor(m.Ctx())()
 
 	scopeID, err := d.getScopeID(ctx, scope)
 	if err != nil {

@@ -57,6 +57,10 @@ type RpcStats struct {
 	// spans holds every call's interval, for Depth. Kept per scope (not only
 	// on the outermost) so an inner scope can report its own depth.
 	spans []rpcSpan
+
+	// stages times the named waits and steps inside the scope (see
+	// op_stages.go): what the local time was spent on.
+	stages map[OpStage]*OpStageStat
 }
 
 type rpcSpan struct {
@@ -274,6 +278,9 @@ func (s *RpcStats) LogArgs(wall time.Duration, topN int) []any {
 	}
 	if errs := s.ErrCount(); errs > 0 {
 		ret = append(ret, "rpcErrs", errs)
+	}
+	if stages := s.Stages(); len(stages) > 0 {
+		ret = append(ret, "stages", stagesLogArg(stages))
 	}
 	byMethod := s.ByMethod()
 	if len(byMethod) == 0 {

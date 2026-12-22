@@ -4,6 +4,7 @@
 package libclient
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -143,7 +144,7 @@ func (t *TeamMinder) activeUser(m MetaContext) (*UserContext, error) {
 }
 
 func (t *TeamMinder) refreshUserTML(m MetaContext) (*TeamMembershipWrapper, error) {
-	defer t.lockForLoad()()
+	defer t.lockForLoad(m.Ctx())()
 
 	// The role in user's team membership chain is the role of the device that
 	// the user is on. Read-only devices won't be able to update the chain
@@ -747,9 +748,12 @@ func minMemberLoad(fqt proto.FQTeam, req MemberLoadLevel) MemberLoadLevel {
 
 // lockForLoad takes exploreMu for a load that may take round trips (an
 // exploration, a load of my membership chain), counted for exploring(),
-// until the returned func is called.
-func (t *TeamMinder) lockForLoad() func() {
+// until the returned func is called. The wait for it is timed for ctx's
+// operation (core.StageExploreLockWait).
+func (t *TeamMinder) lockForLoad(ctx context.Context) func() {
+	waited := core.TimeStage(ctx, core.StageExploreLockWait)
 	t.exploreMu.Lock()
+	waited()
 	t.loadsUnderExploreMu.Add(1)
 	if t.TestHooks != nil && t.TestHooks.LoadUnderExploreMu != nil {
 		t.TestHooks.LoadUnderExploreMu()
@@ -763,7 +767,7 @@ func (t *TeamMinder) lockForLoad() func() {
 // LockExploreForTest stands in for a running exploration (lockForLoad)
 // until the returned func is called. For tests only.
 func (t *TeamMinder) LockExploreForTest() func() {
-	return t.lockForLoad()
+	return t.lockForLoad(context.Background())
 }
 
 // exploring reports whether an exploration, or another load holding
@@ -1273,7 +1277,7 @@ func (t *TeamMinder) Explore(
 
 	// For now, let's single-flight all explorations. This guards
 	// access to t.UserTWM, which is the seed of the exploration.
-	defer t.lockForLoad()()
+	defer t.lockForLoad(m.Ctx())()
 
 	// Ask for this exploration's loads in one round trip, if the operation
 	// has a prefetch scope to keep the replies in (sync_plan.go).
@@ -2295,6 +2299,8 @@ func (t *TeamMinder) ListMemberships(
 	error,
 ) {
 	var ret lcl.ListMembershipsRes
+	m, report := m.withReportedRpcScope(ScopeListMemberships)
+	defer report()
 	// The membership loader and the PUK minder both load my chain during the
 	// exploration; let them share one load.
 	m = WithReadOperationScopes(m)
@@ -2387,10 +2393,13 @@ func (t *TeamMinder) DumpMembershipChain(
 	lcl.TeamMembershipChainList,
 	error,
 ) {
+	m, report := m.withReportedRpcScope(ScopeDumpMembershipChain)
+	defer report()
+
 	// userTMW is guarded by exploreMu, as in UserTMW, refreshUserTML and
 	// Explore. Without it a dump racing an exploration reads and writes
 	// userTMW concurrently.
-	defer t.lockForLoad()()
+	defer t.lockForLoad(m.Ctx())()
 	err := t.loadUserTMLLocked(m)
 	if err != nil {
 		return nil, err
