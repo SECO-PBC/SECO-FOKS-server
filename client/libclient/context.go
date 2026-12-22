@@ -82,6 +82,24 @@ func (m MetaContext) WithRpcStats() (MetaContext, *core.RpcStats) {
 	return ret, st
 }
 
+// Names of the TeamMinder operations reported as RPC scopes
+// (core.ReportRpcScope), next to libkv's KVMinder.GetFile and KVMinder.List.
+const (
+	ScopeDumpMembershipChain = "TeamMinder.DumpMembershipChain"
+	ScopeListMemberships     = "TeamMinder.ListMemberships"
+)
+
+// withReportedRpcScope opens an RPC scope for one operation and returns the
+// func that reports it to the embedder (core.ReportRpcScope) when the
+// operation ends: its round trips, and with them its stage timers.
+func (m MetaContext) withReportedRpcScope(name string) (MetaContext, func()) {
+	m, st := m.WithRpcStats()
+	start := time.Now()
+	return m, func() {
+		core.ReportRpcScope(name, time.Since(start), st)
+	}
+}
+
 func (m MetaContext) BackgroundWithCancel() (MetaContext, func()) {
 	ret := m
 	var f func()

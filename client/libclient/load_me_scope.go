@@ -126,8 +126,10 @@ func (s *loadMeScope) load(
 		if s.onWait != nil {
 			s.onWait()
 		}
+		waited := core.TimeStage(ctx, core.StageLoadMeShareWait)
 		select {
 		case <-f.done:
+			waited()
 			if f.err == nil {
 				return f.res, nil
 			}
@@ -138,6 +140,7 @@ func (s *loadMeScope) load(
 			}
 			return nil, f.err
 		case <-ctx.Done():
+			waited()
 			return nil, ctx.Err()
 		}
 	}

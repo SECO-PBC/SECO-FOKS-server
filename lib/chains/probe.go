@@ -105,7 +105,9 @@ func (p *Probe) Reconnect(m MetaContext) error {
 }
 
 func (p *Probe) refresh(m MetaContext) error {
+	waited := core.TimeStage(m.Ctx(), core.StageProbeRefreshWait)
 	p.refreshMu.Lock()
+	waited()
 	defer p.refreshMu.Unlock()
 
 	p.lastFailMu.Lock()
@@ -115,6 +117,7 @@ func (p *Probe) refresh(m MetaContext) error {
 	if err == nil {
 		return nil
 	}
+	defer core.TimeStage(m.Ctx(), core.StageProbeRun)()
 	return p.Run(m)
 }
 

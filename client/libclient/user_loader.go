@@ -405,6 +405,7 @@ func LoadMe(m MetaContext, au *UserContext) (*UserWrapper, error) {
 	if au == nil {
 		return nil, core.NoActiveUserError{}
 	}
+	defer core.TimeStage(m.Ctx(), core.StageLoadMe)()
 	arg := LoadUserArg{
 		Uid:        au.Info.Fqu.Uid,
 		LoadMode:   LoadModeSelf,

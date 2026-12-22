@@ -165,6 +165,17 @@ and no comment or review on it asked for the hook. The standing condition —
 "if maxtaco asks, that is a request, not a re-proposal" — is unmet, so the
 decision holds unchanged. Do not re-raise it unprompted.
 
+**Stage timers (2026-12-22), local for the same reason.** Branch
+`perf/cold-start-stage-timers`: `core.OpStage` timers on `RpcStats`
+(`lib/core/op_stages.go`) time the waits inside a scope — `TeamMinder.exploreMu`,
+the `UserContext` lock in `UserGCli`/`ClientCert` and the client made under it,
+`Probe.refreshMu` and the re-probe, each local DB's mutex (wait and hold,
+`DB.lockFor`), the connect before each RPC in `Call2`, `LoadMe`, load-me
+sharing, merkle-race backoff and the user's own membership-chain load — and `TeamMinder.DumpMembershipChain` and
+`.ListMemberships` now report scopes too. They exist to explain a 32-team
+iPhone's 6 s cold-start dump through the bridge's reporter; a CLI or server
+operator has zap. Measurement only: no stage changes what it times.
+
 ### `TeamLeaveSelf`
 **Local pending [#331](https://github.com/foks-proj/go-foks/issues/331)**, the design
 question we raised upstream rather than proposing an API for. Revisit when it

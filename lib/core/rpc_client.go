@@ -599,7 +599,9 @@ func (c *RpcClient) Call2(ctx context.Context, method rpc.Methoder, arg interfac
 		return err
 	}
 	defer c.release()
+	connected := TimeStage(ctx, StageConnect)
 	xp, err := c.Connect(ctx)
+	connected()
 	if err != nil {
 		return err
 	}
