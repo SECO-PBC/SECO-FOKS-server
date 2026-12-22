@@ -442,9 +442,7 @@ func (t *TeamMembershipLoader) Run(m MetaContext) (*TeamMembershipWrapper, error
 	if err != nil {
 		return nil, err
 	}
-	loaded := core.TimeStage(m.Ctx(), core.StageMembershipChainLoad)
 	err = t.gcl.Run(m)
-	loaded()
 	if err != nil {
 		return nil, err
 	}

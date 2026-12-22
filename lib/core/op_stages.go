@@ -41,9 +41,14 @@ const (
 	// first caller makes the client, fetching its certificate from the
 	// server, under that lock.
 	StageUserLockWait OpStage = "userLockWait"
-	// Making the user's RPC client: certificate and connection, under the
-	// UserContext lock.
+	// Making the user's RPC client under the UserContext lock: its
+	// certificate (which may be fetched from the server). Not the dial,
+	// which the first call makes (StageConnect).
 	StageUserClientMake OpStage = "userClientMake"
+	// Getting a connection for an RPC (RpcClient.Connect, before the call is
+	// counted): the dial and TLS handshake on a client's first call, or the
+	// wait for another caller's dial. Near zero once connected.
+	StageConnect OpStage = "connect"
 	// Waiting for Probe.refreshMu, held by a re-probe of the server.
 	StageProbeRefreshWait OpStage = "probeRefreshWait"
 	// Re-probing the server after a failed probe, under Probe.refreshMu.
@@ -54,7 +59,9 @@ const (
 	StageDBHeld OpStage = "dbHeld"
 	// Backing off before retrying a chain load that lost a merkle race.
 	StageChainRetryWait OpStage = "chainRetryWait"
-	// Loading the user's team-membership chain (after its LoadMe).
+	// Loading the user's own team-membership chain (refreshUserTML,
+	// loadUserTMLLocked), its LoadMe included. Not the per-team membership
+	// loads an exploration makes.
 	StageMembershipChainLoad OpStage = "membershipChainLoad"
 )
 

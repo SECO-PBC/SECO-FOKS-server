@@ -140,6 +140,7 @@ func (s *loadMeScope) load(
 			}
 			return nil, f.err
 		case <-ctx.Done():
+			waited()
 			return nil, ctx.Err()
 		}
 	}

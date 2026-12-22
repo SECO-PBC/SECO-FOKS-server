@@ -336,6 +336,7 @@ func (b *BaseChainLoader) runMany(m MetaContext, runOnce func(m MetaContext) err
 				waited()
 			case <-m.Ctx().Done():
 				timer.Stop()
+				waited()
 				return m.Ctx().Err()
 			}
 			wait *= 2

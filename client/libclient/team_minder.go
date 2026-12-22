@@ -153,7 +153,9 @@ func (t *TeamMinder) refreshUserTML(m MetaContext) (*TeamMembershipWrapper, erro
 	if err != nil {
 		return nil, err
 	}
+	loaded := core.TimeStage(m.Ctx(), core.StageMembershipChainLoad)
 	t.userTMW, err = LoadTeamMembershipReturnLoader(m, tmlu)
+	loaded()
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +172,9 @@ func (t *TeamMinder) loadUserTMLLocked(m MetaContext) error {
 	if err != nil {
 		return err
 	}
+	loaded := core.TimeStage(m.Ctx(), core.StageMembershipChainLoad)
 	t.userTMW, err = LoadTeamMembershipReturnLoader(m, tmlu)
+	loaded()
 	if err != nil {
 		return err
 	}

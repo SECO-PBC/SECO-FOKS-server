@@ -170,8 +170,8 @@ decision holds unchanged. Do not re-raise it unprompted.
 (`lib/core/op_stages.go`) time the waits inside a scope — `TeamMinder.exploreMu`,
 the `UserContext` lock in `UserGCli`/`ClientCert` and the client made under it,
 `Probe.refreshMu` and the re-probe, each local DB's mutex (wait and hold,
-`DB.lockFor`), `LoadMe`, load-me sharing, merkle-race backoff and the
-membership-chain load — and `TeamMinder.DumpMembershipChain` and
+`DB.lockFor`), the connect before each RPC in `Call2`, `LoadMe`, load-me
+sharing, merkle-race backoff and the user's own membership-chain load — and `TeamMinder.DumpMembershipChain` and
 `.ListMemberships` now report scopes too. They exist to explain a 32-team
 iPhone's 6 s cold-start dump through the bridge's reporter; a CLI or server
 operator has zap. Measurement only: no stage changes what it times.
