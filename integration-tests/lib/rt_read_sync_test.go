@@ -104,7 +104,7 @@ func (s *privScene) queuedMsgSeqs(t *testing.T, chid proto.RTChannelID, a *privA
 
 func (s *privScene) registerToken(t *testing.T, a *privActor) {
 	require.NoError(t, a.minder.SetPushToken(a.m, proto.RTPushPlatform_Apns,
-		proto.RTPushToken(a.u.uid.ExportToDB()[:8]), true))
+		proto.RTPushToken(a.u.uid.ExportToDB()[:8]), true, false))
 }
 
 func TestExplicitReadPointer(t *testing.T) {

@@ -2176,17 +2176,19 @@ func (r *RtGetThreadRecentsArg) Decode(dec rpc.Decoder) error {
 func (r *RtGetThreadRecentsArg) Bytes() []byte { return nil }
 
 type RtSetPushTokenArg struct {
-	Platform  lib.RTPushPlatform
-	Token     lib.RTPushToken
-	DeviceKey lib.EntityID
-	Enabled   bool
+	Platform   lib.RTPushPlatform
+	Token      lib.RTPushToken
+	DeviceKey  lib.EntityID
+	Enabled    bool
+	Background bool
 }
 type RtSetPushTokenArgInternal__ struct {
-	_struct   struct{} `codec:",toarray"` //lint:ignore U1000 msgpack internal field
-	Platform  *lib.RTPushPlatformInternal__
-	Token     *lib.RTPushTokenInternal__
-	DeviceKey *lib.EntityIDInternal__
-	Enabled   *bool
+	_struct    struct{} `codec:",toarray"` //lint:ignore U1000 msgpack internal field
+	Platform   *lib.RTPushPlatformInternal__
+	Token      *lib.RTPushTokenInternal__
+	DeviceKey  *lib.EntityIDInternal__
+	Enabled    *bool
+	Background *bool
 }
 
 func (r RtSetPushTokenArgInternal__) Import() RtSetPushTokenArg {
@@ -2215,14 +2217,21 @@ func (r RtSetPushTokenArgInternal__) Import() RtSetPushTokenArg {
 			}
 			return *x
 		})(r.Enabled),
+		Background: (func(x *bool) (ret bool) {
+			if x == nil {
+				return ret
+			}
+			return *x
+		})(r.Background),
 	}
 }
 func (r RtSetPushTokenArg) Export() *RtSetPushTokenArgInternal__ {
 	return &RtSetPushTokenArgInternal__{
-		Platform:  r.Platform.Export(),
-		Token:     r.Token.Export(),
-		DeviceKey: r.DeviceKey.Export(),
-		Enabled:   &r.Enabled,
+		Platform:   r.Platform.Export(),
+		Token:      r.Token.Export(),
+		DeviceKey:  r.DeviceKey.Export(),
+		Enabled:    &r.Enabled,
+		Background: &r.Background,
 	}
 }
 func (r *RtSetPushTokenArg) Encode(enc rpc.Encoder) error {
