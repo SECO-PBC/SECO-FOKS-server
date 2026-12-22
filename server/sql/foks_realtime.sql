@@ -348,7 +348,8 @@ CREATE TABLE push_holds (
 
 /*
  * push_tokens: APNs/FCM tokens registered per device. enabled honors the
- * user's notification-settings toggles.
+ * user's notification-settings toggles. background says that the device's app
+ * handles silent invite pushes, whatever enabled says (p13).
  */
 CREATE TABLE push_tokens (
     short_host_id SMALLINT NOT NULL,
@@ -359,6 +360,7 @@ CREATE TABLE push_tokens (
     enabled BOOLEAN NOT NULL,
     ctime TIMESTAMPTZ NOT NULL,
     mtime TIMESTAMPTZ NOT NULL,
+    background BOOLEAN NOT NULL DEFAULT false,
     PRIMARY KEY(short_host_id, uid, device_verify_key)
 );
 CREATE INDEX push_tokens_user_idx ON push_tokens(short_host_id, uid) WHERE enabled = true;
@@ -379,3 +381,4 @@ INSERT INTO schema_patches (id, ctime) VALUES (9, NOW());
 INSERT INTO schema_patches (id, ctime) VALUES (10, NOW());
 INSERT INTO schema_patches (id, ctime) VALUES (11, NOW());
 INSERT INTO schema_patches (id, ctime) VALUES (12, NOW());
+INSERT INTO schema_patches (id, ctime) VALUES (13, NOW());

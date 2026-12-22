@@ -354,7 +354,11 @@ protocol RealTime
         platform @0 : lib.RTPushPlatform,
         token @1 : lib.RTPushToken,
         deviceKey @2 : lib.EntityID,
-        enabled @3 : Bool
+        enabled @3 : Bool,
+        // FORK-ONLY (silent-invite-push). This device's app handles silent
+        // invite pushes, which show nothing, so it may get them although
+        // enabled is false. A client that doesn't know the field sends false.
+        background @4 : Bool
     );
     // FORK-ONLY private-channel ACL management (docs/rt-private-channel-acl.md).
     // Numbered from @200 so upstream can keep appending after @11 without

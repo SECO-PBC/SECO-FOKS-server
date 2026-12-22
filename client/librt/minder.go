@@ -3154,7 +3154,9 @@ func extractAllSeqIDPairsFromRTThreadPage(p *rem.RTThreadPage) []seqIDPair {
 // SetPushToken registers or refreshes this device's push token with the
 // user's home realtime server, so a push server can wake this device for
 // new messages. enabled=false is the opt-out; the row is kept so the
-// server can distinguish "opted out" from "never registered".
+// server can distinguish "opted out" from "never registered". background
+// (fork-only) says this device's app handles silent invite pushes, which it
+// then gets with enabled=false too.
 //
 // The device verify-key id namespaces this user's rows across their
 // devices. It is a hint only — the row is always scoped to the
@@ -3164,6 +3166,7 @@ func (d *Minder) SetPushToken(
 	platform proto.RTPushPlatform,
 	token proto.RTPushToken,
 	enabled bool,
+	background bool,
 ) error {
 	// UserContext.Devkey lazy-loads (a passphrase-backed user may not have
 	// the key materialized yet); the raw PrivKeys getter would return a
@@ -3181,10 +3184,11 @@ func (d *Minder) SetPushToken(
 		return err
 	}
 	return cli.RtSetPushToken(m.Ctx(), rem.RtSetPushTokenArg{
-		Platform:  platform,
-		Token:     token,
-		DeviceKey: eid,
-		Enabled:   enabled,
+		Platform:   platform,
+		Token:      token,
+		DeviceKey:  eid,
+		Enabled:    enabled,
+		Background: background,
 	})
 }
 
